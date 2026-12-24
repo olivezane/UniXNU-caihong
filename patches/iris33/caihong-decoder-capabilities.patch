@@ -1,0 +1,57 @@
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -2842,6 +2842,46 @@
+     if (buffer) IOFree(buffer, 4096);
+ }
+ 
++// dcap: which profiles and levels of a codec the decoder takes, the dictionary VTCopyHEVCDecoderCapabilitiesDictionary answers with in the
++// guest. Without one macOS holds every HEVC file for undecodable and never opens the decoder (an export of one fails with "invalid
++// configuration"). HEVC alone: H.264, VP9 and AV1 play without, and for any other codec the status VideoToolbox had before stays.
++void decoderCapabilities(Client *c, const Header &h, const uint8_t *m, uint32_t n) {
++    int32_t codec = 0;
++    paramS32(m, n, cc(",cod"), codec);
++    if (uint32_t(codec) != cc("hvc1") || !hevcOffered() || decoderDevice() == ~0u) {
++        replyStatus(c, h, -12900);
++        return;
++    }
++    Plist *p = new Plist();
++    uint8_t *buffer = static_cast<uint8_t *>(IOMallocZero(4096));
++    if (p && buffer) {
++        // Main and Main 10 (what decodableFormat lets through), general_level_idc 30 times the level: files up to 6.2, the driver's limit;
++        // real-time playback up to 5.2 (4K at 120 frames a second).
++        static const char *const names[2] = {"1", "2"};
++        int profiles[2], keys[2], details[2];
++        for (int i = 0; i < 2; ++i) {
++            const int detailKeys[3] = {p->string("VTIsHardwareAccelerated"), p->string("VTMaxDecodeLevel"), p->string("VTMaxPlaybackLevel")};
++            const int detailValues[3] = {p->boolean(true), p->integer(186), p->integer(156)};
++            profiles[i] = p->integer(i + 1);
++            keys[i] = p->string(names[i]);
++            details[i] = p->dict(detailKeys, detailValues, 3);
++        }
++        // The panel is driven as SDR.
++        const int topKeys[3] = {p->string("VTSupportedProfiles"), p->string("VTPerProfileSupport"), p->string("VTIsHDRAllowedOnDevice")};
++        const int topValues[3] = {p->array(profiles, 2), p->dict(keys, details, 2), p->boolean(false)};
++        const int top = p->dict(topKeys, topValues, 3);
++        Writer w(buffer, 4096);
++        w.header(h.type, FlagReply, h.uuid, h.request);
++        w.plist(cc(",dca"), *p, top);
++        w.u32(cc(",ver"), 6);
++        sendToGuest(c, w, buffer);
++    } else {
++        replyStatus(c, h, -12904);
++    }
++    delete p;
++    if (buffer) IOFree(buffer, 4096);
++}
++
+ // encs: H.264 and HEVC encoders over the iris media encoder (VTCodecType a number here, as the Mac's host answers).
+ void encoderList(Client *c, const Header &h) {
+     Plist *p = new Plist();
+@@ -3529,6 +3569,7 @@
+     Session *s = findSession(c, h.uuid);
+     switch (h.type) {
+     case cc("decs"): decoderList(c, h); break;
++    case cc("dcap"): decoderCapabilities(c, h, m, n); break;
+     case cc("encs"): encoderList(c, h); break;
+     case cc("+enc"): createDecoder(c, h, m, n); break;
+     case cc("eset"): case cc("emul"):

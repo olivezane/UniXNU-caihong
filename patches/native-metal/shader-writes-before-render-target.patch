@@ -1,0 +1,341 @@
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index b62dcef..854b5b3 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -1648,6 +1648,18 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
+         return NM_EMIT_OK;
+     }
+ 
++    // Fast Path A leaves shader writes dirty in UCHE, because every later shader reads them there. A colour, depth or blit write to the
++    // same memory does not go through UCHE: MTLHeap memory that is used again (makeAliasable), or a texture that is first written by
++    // compute and later drawn to. That barrier is only write-after-read, since the write was already synchronized with its reader, so the
++    // caller asks for neither a flush nor an invalidate. The dirty lines would then reach memory after the new picture and replace it.
++    if (fast_sync && !flush_writes &&
++        (dirty_domains_ & (NM_DIRTY_UCHE_WRITE | NM_DIRTY_IMAGE_WRITE)) != 0u &&
++        (dst_stages == 0u ||
++         (dst_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u)) {
++        flush_writes = true;
++        invalidate_reads = true;
++    }
++
+     // Refine clean_ccu using actual dirty cache domains (Mesa tu_cache_state model):
+     // Compute-only workloads never touch CCU color/depth/blit caches.
+     const bool stages_exclude_ccu =
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index 1ea6563..dbaaecc 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -17477,6 +17477,29 @@ int main(int argc, char **argv) {
+             assert(count_ev7_bs(out.words, CACHE_INVALIDATE7) == 2u);
+         }
+ 
++        // 3b: heap memory goes from compute (written, then read by another shader) to a render target. That barrier is write-after-read, so
++        //     the caller asks for no flush, but Fast Path A left the compute writes dirty in UCHE: they must be written back here.
++        for (uint32_t dst : {uint32_t(NM_STAGE_COLOR_OUTPUT), uint32_t(NM_STAGE_DEPTH_STENCIL), uint32_t(NM_STAGE_BLIT), uint32_t(NM_STAGE_COMPUTE)}) {
++            nm::pm4::IbLimits lim{};
++            lim.emit_ib1_preamble = false;
++            lim.chip_id = NM_ADRENO750_CHIP_ID;
++            nm::pm4::IbWriter w(lim);
++            assert(w.ensure_budget(128, 0, 0, 0) == NM_EMIT_OK);
++            assert(w.emit_a740_barrier(true, true, true) == NM_EMIT_OK);
++            assert(w.emit_pkt7(CP_EXEC_CS, cs_args, 4) == NM_EMIT_OK);
++            w.mark_dirty(nm::pm4::IbWriter::NM_DIRTY_IMAGE_WRITE);
++            assert(w.emit_a740_barrier_ex(false, false, true, NM_STAGE_FRAGMENT, dst, 1u | 8u) == NM_EMIT_OK);
++            if (!fast_sync_disabled && dst != NM_STAGE_COMPUTE) {
++                assert((w.dirty_domains() & (nm::pm4::IbWriter::NM_DIRTY_IMAGE_WRITE | nm::pm4::IbWriter::NM_DIRTY_UCHE_WRITE)) == 0u);
++            }
++            nm::pm4::SegmentedBatch out;
++            assert(w.finish(out) == NM_EMIT_OK);
++            if (!fast_sync_disabled) {
++                assert(count_ev7_bs(out.words, CACHE_CLEAN) == (dst == NM_STAGE_COMPUTE ? 1u : 2u));   // 1 init
++                assert(count_ev7_bs(out.words, CCU_INVALIDATE_COLOR) == ((dst & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u ? 2u : 1u));
++            }
++        }
++
+         // 4. Mesa-exact INDIRECT_READ (res_hints |= 64u, dst = NM_STAGE_TOP_OF_PIPE):
+         //    emits CACHE_CLEAN (0x31) + WFI with ZERO extra CACHE_INVALIDATE7 / CP_CCHE_INVALIDATE,
+         //    and preserves NM_DIRTY_CP_MEM_WRITE so later shaders still invalidate UCHE.
+diff --git a/rust/metal-plan/src/lib.rs b/rust/metal-plan/src/lib.rs
+index 97eb5a4..b8ccead 100644
+--- a/rust/metal-plan/src/lib.rs
++++ b/rust/metal-plan/src/lib.rs
+@@ -4519,9 +4519,27 @@ mod tests {
+ 
+         // Reference brute-force oracle matching the original linear-scan HazardTracker semantics.
+         struct OracleHazardTracker {
+-            history: Vec<(NmResourceToken, u32, u32)>,
++            // token, the part of the heap this entry still stands for, stages, access
++            history: Vec<(NmResourceToken, Option<(u64, u64)>, u32, u32)>,
+         }
+         impl OracleHazardTracker {
++            fn range(reg: &ResourceRegistry, token: NmResourceToken) -> Option<(NmResourceToken, u64, u64)> {
++                match reg.alias_domain(token) {
++                    AliasDomain::HeapRange(h) if h.size > 0 => Some((h.heap_token, h.offset, h.offset + h.size)),
++                    _ => None,
++                }
++            }
++            fn aliases(reg: &ResourceRegistry, prev: NmResourceToken, part: Option<(u64, u64)>, token: NmResourceToken) -> bool {
++                match (part, Self::range(reg, prev), Self::range(reg, token)) {
++                    (Some((start, end)), Some((ph, ..)), Some((h, s, e))) if ph == h => start < e && s < end,
++                    // an empty resource touches what is left of a range only if it lies in that part
++                    (Some((start, end)), Some((_, ps, pe)), None) if (start, end) != (ps, pe) => match reg.alias_domain(token) {
++                        AliasDomain::HeapRange(h) => start < h.offset && h.offset < end,
++                        _ => reg.resources_alias(prev, token),
++                    },
++                    _ => reg.resources_alias(prev, token),
++                }
++            }
+             fn new() -> Self {
+                 Self { history: Vec::new() }
+             }
+@@ -4540,8 +4558,8 @@ mod tests {
+                 let mut invalidate_gpu_reads = false;
+                 let cur_writes = (access_mask & ACCESS_WRITE) != 0;
+                 let cur_reads = (access_mask & (ACCESS_READ | ACCESS_EXEC)) != 0;
+-                for &(prev_tok, prev_stg, prev_acc) in &self.history {
+-                    if !reg.resources_alias(prev_tok, token) {
++                for &(prev_tok, part, prev_stg, prev_acc) in &self.history {
++                    if !Self::aliases(reg, prev_tok, part, token) {
+                         continue;
+                     }
+                     let prev_writes = (prev_acc & ACCESS_WRITE) != 0;
+@@ -4559,10 +4577,20 @@ mod tests {
+                 let barrier = if src_stages != 0 {
+                     // Only retire prior accesses that were actually synchronized by this barrier
+                     // (pure reads on cur_reads-only RAW barriers remain unsynchronized!).
+-                    self.history.retain_mut(|&mut (pt, _, ref mut pa)| {
+-                        if !reg.resources_alias(pt, token) {
++                    // The parts of a heap range outside the new one are not synchronized either.
++                    let mut outside = Vec::new();
++                    self.history.retain_mut(|&mut (pt, part, stg, ref mut pa)| {
++                        if !Self::aliases(reg, pt, part, token) {
+                             return true;
+                         }
++                        if let (Some((start, end)), Some((_, s, e))) = (part, Self::range(reg, token)) {
++                            if start < s {
++                                outside.push((pt, Some((start, s)), stg, *pa));
++                            }
++                            if end > e {
++                                outside.push((pt, Some((e, end)), stg, *pa));
++                            }
++                        }
+                         if cur_writes {
+                             false
+                         } else {
+@@ -4570,6 +4598,7 @@ mod tests {
+                             (*pa & (ACCESS_READ | ACCESS_EXEC)) != 0
+                         }
+                     });
++                    self.history.extend(outside);
+                     Some(BarrierRequirement {
+                         src_stages,
+                         dst_stages: stage_mask,
+@@ -4579,7 +4608,8 @@ mod tests {
+                 } else {
+                     None
+                 };
+-                self.history.push((token, stage_mask, access_mask));
++                let part = Self::range(reg, token).map(|(_, s, e)| (s, e));
++                self.history.push((token, part, stage_mask, access_mask));
+                 barrier
+             }
+         }
+@@ -5736,6 +5766,115 @@ mod tests {
+         assert!(ht.record_access(&hreg, sub_b, stage_mask::VERTEX, ACCESS_READ).is_none());
+     }
+ 
++    /// Heap memory that is used again with other bounds: the barrier for the new resource says nothing about the rest of the old one.
++    #[test]
++    fn heap_reuse_keeps_history_outside_the_new_range() {
++        let mut reg = ResourceRegistry::new(93, MemoryLimits::default());
++        let mut heap_desc =
++            make_buffer_desc(5100, ADRENO740_VA_START + 0x3000_0000, 256 * 1024, 93, CoherencyMode::OwnedCoherent);
++        heap_desc.token.kind = ResourceKind::Heap as u16;
++        let heap = reg.register_resource(heap_desc, None, None).unwrap();
++        let mut sub = |id: u64, offset: u64, size: u64| {
++            reg.register_resource(
++                make_buffer_desc(id, ADRENO740_VA_START + 0x3000_0000 + offset, size, 93, CoherencyMode::OwnedCoherent),
++                Some(heap),
++                Some(HeapSubRange { heap_token: heap, offset, size }),
++            )
++            .unwrap()
++        };
++        let old = sub(5101, 0x4000, 0xc000);
++        let low = sub(5102, 0, 0x8000);
++        let mid = sub(5103, 0x8000, 0x4000);
++        let high = sub(5104, 0xc000, 0x4000);
++        let past = sub(5105, 0x10000, 0x4000);
++
++        // compute writes `old`, compute reads it, its memory goes to `low` (compute), `mid` and `high` (render targets)
++        let mut ht = HazardTracker::default();
++        assert!(ht.record_access(&reg, old, 0x1, ACCESS_WRITE).is_none());
++        assert!(ht.record_access(&reg, old, 0x2, ACCESS_READ).is_some());
++        assert_eq!(ht.record_access(&reg, low, 0x1, ACCESS_WRITE).expect("WAR").src_stages, 0x2);
++        assert_eq!(ht.record_access(&reg, high, 0x4, ACCESS_WRITE).expect("WAR behind the first reuse").src_stages, 0x2);
++        assert_eq!(ht.record_access(&reg, mid, 0x4, ACCESS_WRITE).expect("WAR between both").src_stages, 0x2);
++        assert!(ht.record_access(&reg, past, 0x4, ACCESS_WRITE).is_none());
++        // one barrier is enough: the parts are not reported again
++        assert_eq!(ht.record_access(&reg, mid, 0x2, ACCESS_READ).expect("RAW").src_stages, 0x4);
++        assert!(ht.record_access(&reg, mid, 0x8, ACCESS_READ).is_none());
++
++        // the same with a write nobody has read, and a read in the middle
++        ht.clear();
++        assert!(ht.record_access(&reg, old, 0x1, ACCESS_WRITE).is_none());
++        assert!(ht.record_access(&reg, mid, 0x2, ACCESS_READ).is_some());
++        assert_eq!(ht.debug_total_written_ranges(), 2);
++        assert!(ht.record_access(&reg, mid, 0x8, ACCESS_READ).is_none());
++        let waw = ht.record_access(&reg, high, 0x4, ACCESS_WRITE).expect("WAW");
++        assert!(waw.src_stages == 0x1 && waw.flush_gpu_writes);
++        assert!(ht.record_access(&reg, low, 0x4, ACCESS_WRITE).is_some());
++    }
++
++    /// Random reuse of heap memory, compared with a model that keeps the history of every 4 KiB of the heap on its own.
++    #[test]
++    fn heap_reuse_matches_a_page_by_page_model() {
++        const PAGES: u64 = 32;
++        let mut reg = ResourceRegistry::new(94, MemoryLimits::default());
++        let mut heap_desc =
++            make_buffer_desc(5200, ADRENO740_VA_START + 0x3000_0000, PAGES * 4096, 94, CoherencyMode::OwnedCoherent);
++        heap_desc.token.kind = ResourceKind::Heap as u16;
++        let heap = reg.register_resource(heap_desc, None, None).unwrap();
++        let mut seed = 0x1234_5678_9abc_def1u64;
++        let mut next = |n: u64| {
++            seed ^= seed << 13;
++            seed ^= seed >> 7;
++            seed ^= seed << 17;
++            (seed >> 20) % n
++        };
++        let subs: Vec<(NmResourceToken, u64, u64)> = (0..48)
++            .map(|i| {
++                let first = next(PAGES);
++                let count = 1 + next((PAGES - first).min(9));
++                let tok = reg
++                    .register_resource(
++                        make_buffer_desc(
++                            5201 + i,
++                            ADRENO740_VA_START + 0x3000_0000 + first * 4096,
++                            count * 4096,
++                            94,
++                            CoherencyMode::OwnedCoherent,
++                        ),
++                        Some(heap),
++                        Some(HeapSubRange { heap_token: heap, offset: first * 4096, size: count * 4096 }),
++                    )
++                    .unwrap();
++                (tok, first, first + count)
++            })
++            .collect();
++        let mut ht = HazardTracker::default();
++        let mut pages = [(0u32, 0u32); PAGES as usize]; // stages that read, stages that wrote
++        for step in 0..200_000 {
++            if step % 500 == 0 {
++                ht.clear();
++                pages = [(0, 0); PAGES as usize];
++            }
++            let (tok, first, end) = subs[next(subs.len() as u64) as usize];
++            let stage = 1u32 << next(4);
++            let access = [ACCESS_READ, ACCESS_READ, ACCESS_WRITE, ACCESS_READ | ACCESS_WRITE][next(4) as usize];
++            let (reads, writes) = (access & ACCESS_READ != 0, access & ACCESS_WRITE != 0);
++            let (mut src, mut flush) = (0u32, false);
++            for &(r, w) in &pages[first as usize..end as usize] {
++                src |= w | if writes { r } else { 0 };
++                flush |= w != 0;
++            }
++            let got = ht.record_access(&reg, tok, stage, access);
++            assert_eq!(got.map_or((0, false), |b| (b.src_stages, b.flush_gpu_writes)), (src, flush), "step {step}");
++            for page in &mut pages[first as usize..end as usize] {
++                if src != 0 {
++                    *page = if writes { (0, 0) } else { (page.0, 0) };
++                }
++                page.0 |= if reads { stage } else { 0 };
++                page.1 |= if writes { stage } else { 0 };
++            }
++        }
++    }
++
+     #[test]
+     fn r3_written_ranges_and_ro_cache_preserve_raw_war_waw() {
+         let mut reg = ResourceRegistry::new(91, MemoryLimits::default());
+diff --git a/rust/metal-plan/src/sync.rs b/rust/metal-plan/src/sync.rs
+index aa37265..5f537f0 100644
+--- a/rust/metal-plan/src/sync.rs
++++ b/rust/metal-plan/src/sync.rs
+@@ -479,6 +479,51 @@ impl SortedRangeVec {
+         }
+     }
+ 
++    /// The parts outside `[hr_offset, hr_offset + hr_size)` of the entries that lie only partly inside it, with their history. A read
++    /// (`!all`) changes nothing but the write history, so entries without one stay whole.
++    #[inline]
++    fn split_off_outside(&self, hr_offset: u64, hr_size: u64, all: bool) -> Vec<(u64, u64, AccessSummary)> {
++        let mut pieces = Vec::new();
++        let Some(hr_end) = hr_offset.checked_add(hr_size) else {
++            return pieces;
++        };
++        if hr_size == 0 || self.max_len == u64::MAX {
++            return pieces;
++        }
++        let lo = hr_offset.saturating_sub(self.max_len);
++        let start = self.entries.partition_point(|&(o, _, _)| o < lo);
++        for &(off, sz, summary) in &self.entries[start..] {
++            if off >= hr_end {
++                break;
++            }
++            let end = off + sz;
++            if end <= hr_offset || !(all || summary.has_write) {
++                continue;
++            }
++            if off < hr_offset {
++                pieces.push((off, hr_offset - off, summary));
++            }
++            if end > hr_end {
++                pieces.push((hr_end, end - hr_end, summary));
++            }
++        }
++        pieces
++    }
++
++    #[inline]
++    fn insert_pieces(&mut self, pieces: Vec<(u64, u64, AccessSummary)>) {
++        for (off, sz, s) in pieces {
++            match self.entries.binary_search_by_key(&(off, sz), |&(o, z, _)| (o, z)) {
++                Ok(idx) => {
++                    let have = &mut self.entries[idx].2;
++                    have.record(s.read_stages, s.has_read, false);
++                    have.record(s.write_stages, false, s.has_write);
++                }
++                Err(idx) => self.entries.insert(idx, (off, sz, s)),
++            }
++        }
++    }
++
+     #[inline]
+     fn clear_overlapping(
+         &mut self,
+@@ -493,6 +538,10 @@ impl SortedRangeVec {
+         if range_disjoint_from_bounds(self.min_off, self.max_end, hr_offset, hr_size) {
+             return;
+         }
++        // The barrier covers only `[hr_offset, hr_offset + hr_size)`, and the new access is recorded for that range only. Heap memory that
++        // is used again seldom has the bounds of the old resource: keep the history of the parts outside, or a later write there gets no
++        // barrier and dirty lines of the old resource can reach memory on top of it.
++        let outside = self.split_off_outside(hr_offset, hr_size, cur_writes || drop_overlapping);
+         if hr_size > 0 && self.max_len < u64::MAX {
+             if let Some(hr_end) = hr_offset.checked_add(hr_size) {
+                 let lo = hr_offset.saturating_sub(self.max_len);
+@@ -527,6 +576,7 @@ impl SortedRangeVec {
+                     self.entries.copy_within(i..len, write_idx);
+                     self.entries.truncate(write_idx + tail);
+                 }
++                self.insert_pieces(outside);
+                 if self.entries.is_empty() {
+                     self.reset_bounds();
+                 }
+@@ -550,6 +600,7 @@ impl SortedRangeVec {
+                 true
+             }
+         });
++        self.insert_pieces(outside);
+         if self.entries.is_empty() {
+             self.reset_bounds();
+         }
