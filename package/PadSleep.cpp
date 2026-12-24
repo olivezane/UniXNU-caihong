@@ -186,7 +186,9 @@ int sleepShouldWake(uint32_t intid)
         const uint32_t st = *tlmmReg(kHallGpio, kRegIntrStatus);
         *tlmmReg(kHallGpio, kRegIntrStatus) = 0U;
         __asm__ volatile("dsb sy" ::: "memory");
-        if (curHall != __atomic_load_n(&gHallRawAtSleep, __ATOMIC_ACQUIRE) || (st & 1U)) {
+        // Closing the cover (0) over a sleeping tablet must not wake it, only opening it.
+        const uint32_t before = __atomic_exchange_n(&gHallRawAtSleep, curHall, __ATOMIC_ACQ_REL);
+        if (curHall != 0U && (before == 0U || (st & 1U))) {
             __atomic_store_n(&gWakeSource, kWakeHall, __ATOMIC_RELEASE);
             return 1;
         }
@@ -231,11 +233,10 @@ void sleepRestore()
     }
     const int32_t src = __atomic_load_n(&gWakeSource, __ATOMIC_ACQUIRE);
     if (src == kWakeHall) __atomic_fetch_add(&gHallWakes, 1U, __ATOMIC_RELAXED);
-    if (src == kWakePower) {
-        __atomic_fetch_add(&gPowerWakes, 1U, __ATOMIC_RELAXED);
-        // The press that woke the tablet must not turn the screen off again.
-        if (&opd2404_power_button_swallow) opd2404_power_button_swallow();
-    }
+    if (src == kWakePower) __atomic_fetch_add(&gPowerWakes, 1U, __ATOMIC_RELAXED);
+    // The press that woke the tablet must not turn the screen off again, and the button driver turns the screen on. For the cover too:
+    // PadSensors.cpp sees no change when the cover was closed and opened during one sleep.
+    if (src != kWakeNone && &opd2404_power_button_swallow) opd2404_power_button_swallow();
 }
 
 void sleepTick()

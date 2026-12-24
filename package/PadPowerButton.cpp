@@ -139,6 +139,12 @@ void monitor(IOService *display)
         if (__atomic_exchange_n(&gSwallow, 0u, __ATOMIC_ACQ_REL)) {
             pwrArmed = false;
             prevPwr = -1;
+            // macOS wakes dark and turns the screen on only when somebody asks, which took 10 s here. The cover asks in PadSensors.cpp.
+            if (opd2404_gop_asleep && opd2404_gop_asleep() && opd2404_display_sleep_request) {
+                IOSleep(150);
+                opd2404_display_sleep_request(false);
+                __atomic_add_fetch(&wakes, 1, __ATOMIC_RELAXED);
+            }
         }
 
         // Power key handling (wake + HID System Wake)

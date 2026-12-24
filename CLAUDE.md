@@ -144,12 +144,17 @@ there, not here**; this file keeps only rules, differences and current conclusio
   - Idle cores losing their power, system sleep and its timing are his. macOS decides when to sleep.
   - `deep-sleep=0`: his deepest standby takes the main supply away while the storage link still runs. No step that stops the link first
     was found in his code.
+  - Standby on its own and waking with the cover work with his code (23:37 to 23:44, on battery: asleep about 2 minutes after the cover was closed,
+    awake in the second it was opened, about 0.6 W). Tool: `scripts/tablet/standby_log.sh`.
+  - Not yet tried on the tablet, image `out/candidates/20261224-2350-standby/`: closing the cover over a sleeping tablet no longer wakes it; the power
+    key turns the screen on at once (10 s before); `power-guard` has the kernel wake the tablet with a dark screen to look at the battery, and
+    keeps it awake while a charger is connected, because the charging driver does not run in sleep. Test: `tests/power_guard.sh`.
   - `PadSleep.cpp`: the cover's interrupt target is at bit 8 on this chip, and the power key's interrupt (INTID 513) has to be turned on; both
-    from the old port, where they woke this tablet. The power key did so here too (22:18, sleep of 181 s); the cover is not tried.
+    from the old port, where they woke this tablet. The power key did so here too (22:18, sleep of 181 s); the cover too (23:44).
 - On the tablet call `/usr/bin/log`, not `log`: zsh has a builtin of that name.
 - **Not a fault of the tablet:** some web page elements do not load because the network blocks their hosts.
 - **Not confirmed:** colours and full screen of movies, the saved volume, Bluetooth audio, long use, low battery (macOS
-  does not power off at 0 %, note from the old port), macOS going to standby on its own, waking with the cover, power use in standby.
+  does not power off at 0 %, note from the old port), power use in a long standby, sleep chosen by hand with a charger connected.
 - Needed settings, all in `scripts/build_first_boot.sh`:
   - `offline-key-events=1 aks=1 aks-sls=3`: his key store service. Without it widgets and the keychain fail.
   - `acm_fastsim=1`: without it the boot stays at the Apple logo.
