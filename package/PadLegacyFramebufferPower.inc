@@ -25,6 +25,8 @@
                 native_legacy_pm_observed(5, kIOReturnNotReady, on);
                 return kIOReturnNotReady;
             }
+            // The console was locked while the screen was off: black until macOS draws the lock screen.
+            if (on && display->padPictureKept && opd2404_picture_outdated()) (void)display->padBlackBoot();
             if (on && native_ufs_dpu_step) {
                 native_ufs_dpu_step(70u, display->padActivePanelHz,
                                     display->padDeepAsleep ? 1u : 0u,

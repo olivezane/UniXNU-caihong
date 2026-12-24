@@ -224,6 +224,7 @@ IOReturn padWbReserve() {
         padDcsAsleep || !padDisplayBusLive() || !padActivePanelHz || !native_ufs_dpu_live ||
         (native_ufs_dpu_live(1)&0xc00001feu)) return kIOReturnNotReady;
     padWbStep(1);
+    __atomic_store_n(&padPictureReady,0u,__ATOMIC_RELEASE);
     // A previous detach timeout leaves the buffer pinned and armed.
     // Retry the hardware drain before allowing CPU access or another DMA.
     if (!padWbDrain()) return kIOReturnBusy;

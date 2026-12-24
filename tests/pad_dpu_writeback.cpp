@@ -57,6 +57,11 @@ int main() {
     frame=readFrame(data,true,reduced,2,2);
     assert(frame.coverage==4*height && frame.full[0]==hash(0) && frame.full[1]==hash(1));
     assert(reduced[0]==0xf800 && reduced[1]==31 && reduced[2]==0xf800 && reduced[3]==31);
+    std::vector<uint32_t> joined(3000*2120+1,0x5a5a5a5a);
+    image[offset(1499,7)/4]=11; image[offset(1500,7)/4]=12; image[offset(2999,2119)/4]=13;
+    joinFrame(data,reinterpret_cast<uint8_t *>(joined.data()),12000);
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width*2;++x) assert(joined[y*3000+x]==image[offset(x,y)/4]);
+    assert(joined[7*3000+1499]==11 && joined[7*3000+1500]==12 && joined[2119*3000+2999]==13 && joined.back()==0x5a5a5a5a);
     image[offset(2999,2119)/4]=marker;
     reduced[0]=255;
     frame=readFrame(data,true,reduced,2,2);

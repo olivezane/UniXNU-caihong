@@ -61,6 +61,11 @@ inline Frame readFrame(const uint8_t *data, bool whole, uint16_t *pixels, unsign
     if (whole) for (unsigned i=0;i<2;++i) frame.full[i]=frameHash(data,i);
     return frame;
 }
+// Joins the two halves into one picture of 2*width pixels per row. The capture has the pixel layout of the firmware's frame buffer.
+inline void joinFrame(const uint8_t *data, uint8_t *out, unsigned outPitch) {
+    for (unsigned y=0;y<height;++y) for (unsigned half=0;half<2;++half)
+        __builtin_memcpy(out+y*outPitch+half*width*4,data+offset(half*width,y),width*4);
+}
 constexpr uint32_t done = (1u<<1) | (1u<<4);
 constexpr uint32_t wbMask=6u, tapMask=15u;
 // SM8650 has three independent MERGE_3D flush bits. The other two

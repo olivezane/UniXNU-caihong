@@ -798,6 +798,7 @@ def main():
                             'extern "C" void opd2404_note_gop_power_on(void *);\n'
                             'extern "C" void opd2404_note_gop_power_request(unsigned long);\n'
                             'extern "C" void opd2404_gop_set_asleep(bool);\n'
+                            'extern "C" bool opd2404_picture_outdated(void);\n'
                             'typedef int (*Opd2404GopPowerFn)(void *, unsigned long);\n'
                             'extern "C" void opd2404_register_gop_power_fn(Opd2404GopPowerFn);\n' + display_source)
 

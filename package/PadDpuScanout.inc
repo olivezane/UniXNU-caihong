@@ -2188,10 +2188,20 @@ bool padDraw(const uint8_t *source, uint64_t stride, uint64_t length, bool half)
     }
     return true;
 }
+bool padPictureKept = false;
+bool padBlackBoot() {
+    padPictureKept = false;
+    return native_legacy_fill_pixels(reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress()),
+                                     12000 * padHeight, 12000, padWidth, padHeight, 0xff000000u);
+}
 bool padBlankForSleep() {
     padWaitForCapture();
     if (!padInitialize()) return false;
-    if (padBlanked) return true;
+    if (padBlanked) {
+        // macOS turns its display off too: it draws by itself later, perhaps a lock screen, and the old picture must not show first.
+        if (padPictureKept) (void)padBlackBoot();
+        return true;
+    }
     if (padWbArmed && (!padDisplayBusLive() || !padWbDrain())) return false;
     // Cancel all asynchronous display timers and GPU fence waiters BEFORE blanking
     // and collapsing MDSS_CORE_GDSC so no deferred callback can touch DPU MMIO
@@ -2206,9 +2216,11 @@ bool padBlankForSleep() {
     // can still occur while macOS finishes the sleep transition.
     for (unsigned i = 0; i < padChunks; ++i)
         bzero(reinterpret_cast<void *>(padChunkBase[i]), padBacking[i]->getLength());
-    auto *boot = reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress());
-    if (!native_legacy_fill_pixels(boot, 12000 * padHeight, 12000, padWidth, padHeight, 0xff000000u))
-        return false;
+    if (__atomic_exchange_n(&padPictureReady, 0u, __ATOMIC_ACQ_REL) && padWbMemory && !padWbArmed) {
+        pad_dpu::wb::joinFrame(static_cast<const uint8_t *>(padWbMemory->getBytesNoCopy()),
+                               reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress()), 12000);
+        padPictureKept = true;
+    } else if (!padBlackBoot()) return false;
     __asm__ volatile("dsb sy" ::: "memory");
     const OriginalLegacySwapRequest *pendingReq = padPending;
     if (pendingReq || shownSlot >= 0 || pendingSlot >= 0 || padShownSlot1 >= 0 || padPendingSlot1 >= 0 || padCustomMode) {

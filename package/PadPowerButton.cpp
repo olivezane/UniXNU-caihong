@@ -17,6 +17,7 @@ extern "C" IOReturn opd2404_wake_key_send(bool) __attribute__((weak_import));
 extern "C" IOReturn opd2404_volume_keys_send(bool, bool) __attribute__((weak_import));
 extern "C" bool opd2404_gop_asleep(void) __attribute__((weak_import));
 extern "C" void opd2404_display_sleep_request(bool sleep) __attribute__((weak_import));
+extern "C" volatile int opd2404_picture_stats[4] __attribute__((weak_import));
 extern "C" bool opd2404_system_sleep_in_progress(void) __attribute__((weak_import));
 
 namespace {
@@ -360,9 +361,11 @@ extern "C" unsigned opd2404_power_button_report(char *out, size_t size)
 {
     const unsigned current = __atomic_load_n(&stage, __ATOMIC_ACQUIRE);
     if (!current || !size) return 0;
+    int picture[4] = {};
+    for (unsigned i = 0; &opd2404_picture_stats && i < 4; ++i) picture[i] = __atomic_load_n(&opd2404_picture_stats[i], __ATOMIC_RELAXED);
     const int n = snprintf(out, size,
         "OPD2404 buttons: stage=%u pon_apid=0x%x vd_apid=0x%x mask=0x%x samples=%u errors=%u "
-        "pwr=%u wakes=%u sleeps=%u keepawake=%d hid=%u/%u vol_up=%u vol_down=%u vol_hid=%u vol_err=%u\n",
+        "pwr=%u wakes=%u sleeps=%u keepawake=%d hid=%u/%u vol_up=%u vol_down=%u vol_hid=%u vol_err=%u picture=%d/%d rc=%#x ms=%d\n",
         current,
         static_cast<unsigned>(__atomic_load_n(&ponApid, __ATOMIC_ACQUIRE)),
         static_cast<unsigned>(__atomic_load_n(&volDownApid, __ATOMIC_ACQUIRE)),
@@ -378,6 +381,7 @@ extern "C" unsigned opd2404_power_button_report(char *out, size_t size)
         __atomic_load_n(&volUpPresses, __ATOMIC_RELAXED),
         __atomic_load_n(&volDownPresses, __ATOMIC_RELAXED),
         __atomic_load_n(&volHidSends, __ATOMIC_RELAXED),
-        __atomic_load_n(&volErrors, __ATOMIC_RELAXED));
+        __atomic_load_n(&volErrors, __ATOMIC_RELAXED),
+        picture[0], picture[1], static_cast<unsigned>(picture[2]), picture[3]);
     return n > 0 && static_cast<size_t>(n) < size ? static_cast<unsigned>(n) : 0;
 }

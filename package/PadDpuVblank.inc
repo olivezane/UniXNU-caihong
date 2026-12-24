@@ -642,6 +642,15 @@ extern "C" int opd2404_dpu_capture(unsigned tap, uint16_t *pixels, unsigned w, u
     PadWbTarget target{pixels,w,h};
     return tap<6 ? padIssuePanelCommand(PadCapture,tap,&target) : -1;
 }
+// The power key, the cover and power-guard turn the panel off without macOS knowing, so macOS sends no new frame when it is on again: the
+// screen stayed black for about a second. The picture taken here is shown until then (padBlankForSleep).
+static uint32_t padPictureReady;    // a complete capture of the screen is in padWbMemory
+extern "C" int opd2404_dpu_keep_picture(void) {
+    PadWbTarget target{nullptr,0,0};
+    const int rc=padIssuePanelCommand(PadCapture,0,&target);
+    __atomic_store_n(&padPictureReady,rc==0 ? 1u : 0u,__ATOMIC_RELEASE);
+    return rc;
+}
 extern "C" int opd2404_dpu_cold_reset_run(void) {
     return padIssuePanelCommand(PadColdReset, 0);
 }

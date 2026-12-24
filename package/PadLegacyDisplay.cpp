@@ -386,6 +386,20 @@ static IOLock *ensureSleepReqLock()
     return fresh;
 }
 
+struct PadConsoleSnapshot {
+    int active, login, screenLock, ioLock;
+};
+static PadConsoleSnapshot padReadConsole();
+extern "C" int opd2404_dpu_keep_picture(void) __attribute__((weak_import));
+static bool consoleLocked()
+{
+    const auto state = padReadConsole();
+    return state.screenLock == 1 || state.ioLock == 1;
+}
+static bool lockedAtKeep;
+extern "C" bool opd2404_picture_outdated(void) { return !lockedAtKeep && consoleLocked(); }
+extern "C" { volatile int opd2404_picture_stats[4]; }   // pictures kept, failed, last result, time in ms
+
 extern "C" void opd2404_display_sleep_request(bool sleep)
 {
     IOLock *lock = ensureSleepReqLock();
@@ -394,6 +408,18 @@ extern "C" void opd2404_display_sleep_request(bool sleep)
     auto *fn = __atomic_load_n(&gopPowerFn, __ATOMIC_ACQUIRE);
     const bool alreadyMatches = (sleep == opd2404_gop_asleep());
     if (!alreadyMatches) {
+        if (sleep) {
+            lockedAtKeep = consoleLocked();
+            if (display && fn && opd2404_dpu_keep_picture) {
+                const uint64_t start = mach_absolute_time();
+                const int rc = opd2404_dpu_keep_picture();
+                uint64_t ns = 0;
+                absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
+                __atomic_fetch_add(&opd2404_picture_stats[rc ? 1 : 0], 1, __ATOMIC_RELAXED);
+                __atomic_store_n(&opd2404_picture_stats[2], rc, __ATOMIC_RELAXED);
+                __atomic_store_n(&opd2404_picture_stats[3], static_cast<int>(ns / 1000000u), __ATOMIC_RELAXED);
+            }
+        }
         if (display && fn) {
             (void)fn(display, sleep ? 0UL : 1UL);
         }
@@ -418,10 +444,6 @@ void opd2404_note_gop_power_request(unsigned long ordinal)
 {
     __atomic_fetch_add(&apiPowerRequests[ordinal < 2 ? ordinal : 2], 1u, __ATOMIC_RELAXED);
 }
-
-struct PadConsoleSnapshot {
-    int active, login, screenLock, ioLock;
-};
 
 static PadConsoleSnapshot padReadConsole()
 {
