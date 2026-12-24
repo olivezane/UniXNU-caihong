@@ -73,6 +73,33 @@ static void padTouchForward(PadTouchWire &wire, bool enabled)
     IOSimpleLockUnlockEnableInterrupt(padTouchIrqLock, state);
 }
 
+#if defined(XNU_PAD_SCREEN_DIAG)
+// Test images only: one finger from hw.opd2404_touch_inject, handed to the same code as a packet of the panel, on the same thread.
+// Bit 31: waiting, bit 30: down, then x and y in panel pixels (12 bits each).
+static uint32_t padTouchInjected;
+extern "C" int opd2404_touch_inject(unsigned x, unsigned y, bool down)
+{
+    if (__atomic_load_n(&padTouchBusState, __ATOMIC_ACQUIRE) != 3u) return -1;
+    __atomic_store_n(&padTouchInjected, 1u << 31 | (down ? 1u << 30 : 0u) | (x & 4095u) << 12 | (y & 4095u), __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&padTouchIrqs);
+    return 0;
+}
+static bool padTouchTakeInjected(uint8_t *packet)
+{
+    const uint32_t v = __atomic_exchange_n(&padTouchInjected, 0u, __ATOMIC_ACQ_REL);
+    if (!v) return false;
+    memset(packet, 0, 65);
+    if (v & 1u << 30) {
+        const unsigned along = (v >> 12 & 4095u) * 10u, across = 21199u - (v & 4095u) * 10u;
+        packet[0] = 10 << 3 | 1;    // finger 10, which a hand on the panel gets last
+        packet[1] = uint8_t(across >> 8); packet[2] = uint8_t(across);
+        packet[3] = uint8_t(along >> 8); packet[4] = uint8_t(along);
+        packet[5] = 8;
+    }
+    return true;
+}
+#endif
+
 static void padTouchWait(bool routed, unsigned generation)
 {
     if (!routed) { __atomic_add_fetch(&padTouchPolls, 1u, __ATOMIC_RELAXED); IOSleep(5); return; }
@@ -85,6 +112,12 @@ static void padTouchWait(bool routed, unsigned generation)
         clear_wait(current_thread(), THREAD_AWAKENED);
         return;
     }
+#if defined(XNU_PAD_SCREEN_DIAG)
+    if (__atomic_load_n(&padTouchInjected, __ATOMIC_ACQUIRE)) {
+        clear_wait(current_thread(), THREAD_AWAKENED);
+        return;
+    }
+#endif
     __atomic_add_fetch(&padTouchWaits, 1u, __ATOMIC_RELAXED);
     if (thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT)
         __atomic_add_fetch(&padTouchTimeouts, 1u, __ATOMIC_RELAXED);
@@ -111,9 +144,9 @@ static void padTouchHalfPeriod(bool bulk)
     // SM8650 uses a 19.2 MHz architectural timer. Four ticks give at least
     // 208 ns per half cycle, within the panel's stock 12 MHz limit.
     uint64_t begin, now;
-    __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(begin));
+    __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(begin));
     do {
-        __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(now));
+        __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(now));
     } while (now - begin < 4);
 }
 
@@ -208,7 +241,7 @@ extern "C" bool opd2404_digitizer_wake_gesture(void);
 extern "C" unsigned opd2404_digitizer_report(char *, size_t);
 extern "C" bool opd2404_gop_asleep();
 
-static bool padTouchValidFirmware(const uint8_t *info, uint8_t version = 0x1e)
+static bool padTouchValidFirmware(const uint8_t *info, uint8_t version = 0x1d)
 {
     // PID and protocol come from the stock driver's boot log for this board.
     return uint8_t(info[0] + info[1]) == 255 && info[0] == version &&
@@ -222,9 +255,10 @@ static bool padTouchLoadFirmware(nvt_chip &chip, uint8_t *info, bool probe = fal
     auto *data = chosen ? OSDynamicCast(OSData, chosen->getProperty(key)) : nullptr;
     if (!data || data->getLength() != 249856) { padTouchDownloadResult = NVT_ERR_FW; return false; }
     const auto *img = static_cast<const uint8_t *>(data->getBytesNoCopy());
+    // FW_NT36532_HUAXING.img of the 17.0.0.101(CN01) package, version 0x1d (breezeczz's tablet has 0x1e).
     static constexpr uint8_t expected[] = {
-        0x44,0xab,0x47,0x53,0xf5,0x47,0x0e,0xec,0x8e,0xe9,0xd9,0x03,0x2c,0x20,0xdd,0x5c,
-        0xc7,0xc9,0x3a,0x92,0xcd,0x63,0xbb,0xc0,0xde,0xae,0x6b,0x12,0x2a,0x77,0x51,0x35
+        0x42,0x2a,0x6d,0xf6,0x7f,0x1e,0x9c,0x8a,0x4f,0x8e,0x39,0x48,0x93,0xb2,0x37,0x4c,
+        0xef,0x17,0x1a,0xe4,0xc4,0x3a,0x5d,0xe2,0x15,0xa6,0x61,0xdb,0xfa,0x57,0x69,0xcd
     };
     static constexpr uint8_t probeDigest[] = {
         0xfc,0x6f,0x51,0x24,0xd7,0xf5,0x71,0xf1,0x09,0x07,0x31,0xb7,0x7f,0xff,0x0d,0xca,
@@ -282,7 +316,7 @@ static bool padTouchLoadFirmware(nvt_chip &chip, uint8_t *info, bool probe = fal
     if (rx) IOFree(rx, NVT_READ_MAX + 2);
     if (tx) IOFree(tx, NVT_TRANSFER_LEN + 8);
     padTouchDownloadResult = rc;
-    return !rc && padTouchValidFirmware(info, probe ? 0x01 : 0x1e);
+    return !rc && padTouchValidFirmware(info, probe ? 0x01 : 0x1d);
 }
 
 static bool padTouchCommand(nvt_chip &chip, const uint8_t *bytes, unsigned length)
@@ -448,6 +482,9 @@ static void padRunTouchWire(const TouchTransport &s)
         const bool latched = raw || generation != serviced || (!wire.edgeCapture && wasHigh && !high);
         wasHigh = high;
         serviced = generation;
+#if defined(XNU_PAD_SCREEN_DIAG)
+        if (!latched && !asleep && padTouchTakeInjected(packet)) { opd2404_digitizer_frame(packet); continue; }
+#endif
         if (high) __atomic_fetch_add(&padTouchIrqHigh, 1u, __ATOMIC_RELAXED);
         if (latched) {
             __atomic_fetch_add(&padTouchEdges, 1u, __ATOMIC_RELAXED);

@@ -9,6 +9,8 @@ static char padA750HfiReport[620];
 static unsigned padA750HfiReady;
 static char padA750GxReport[240];
 static unsigned padA750GxReady;
+#include "PadPlatformLock.h"
+
 static uint32_t padA750AcdState, padA750AcdQmpStage, padA750AcdHfiError;
 
 // Qualcomm SM8650 AOSS QMP (power-controller@0c300000, size 0x400, IPCC MPROC@0x406000
@@ -28,6 +30,8 @@ static bool padSendAossGpuAcd(bool enable, uint32_t &stageOut)
     constexpr unsigned kDescMcoreSize = 0x34u, kDescMcoreOff = 0x38u;
 
     stageOut = 1;
+    PadPlatformGuard guard(PadPlatformResource::Aoss); // PadAdsp.cpp sends through the same mailbox
+    if (!guard) return false;
     auto qmp = padMapA750Mmio(kAossQmpBase, 0x400, true);
     auto ipcc = padMapA750Mmio(kIpccBase, 0x1000, true);
     if (!qmp || !ipcc) return false;

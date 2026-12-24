@@ -492,6 +492,23 @@ void opd2404_note_gop_power_on(void *framebuffer)
     memcpy(object + kPanelPowerOffset, &on, sizeof on);
 }
 
+// Movie layers the display left out (padNoteVideo in PadDpuScanout.inc) and refused frames.
+extern "C" uint64_t opd2404_video_layer[21] __attribute__((weak_import));
+extern "C" unsigned opd2404_video_layer_report(char *out, size_t capacity)
+{
+    if (!opd2404_video_layer) return 0;
+    const auto v = [](unsigned i) { return static_cast<unsigned long long>(__atomic_load_n(&opd2404_video_layer[i], __ATOMIC_RELAXED)); };
+    const auto h = [&](unsigned i) { return static_cast<unsigned>(v(i) >> 32); };
+    const auto l = [&](unsigned i) { return static_cast<unsigned>(v(i)); };
+    const int n = snprintf(out, capacity,
+        "OPD2404 video-layer: accepted=%u refused=%u left_out=%llu why=%u layer=%u fourcc=%08x src=%u,%u %ux%u dst=%u,%u %ux%u "
+        "y=%llu:%llu:%llux%llu:%llu:%llu uv=%llu:%llu:%llux%llu:%llu:%llu bytes=%llu planes=%llu\n",
+        native_legacy_swap_accepted_count, native_legacy_swap_rejected_count, v(0), l(1) & 255u, l(1) >> 8, l(2),
+        h(3), l(3), h(4), l(4), h(5), l(5), h(6), l(6),
+        v(8), v(9), v(10), v(11), v(12), v(13), v(14), v(15), v(16), v(17), v(18), v(19), v(20), v(7));
+    return n > 0 && static_cast<size_t>(n) < capacity ? static_cast<unsigned>(n) : 0;
+}
+
 extern "C" unsigned opd2404_framebuffer_mode_report(char *out, size_t capacity)
 {
     auto *display = activeLegacyDisplay;

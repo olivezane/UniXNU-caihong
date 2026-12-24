@@ -169,6 +169,25 @@ bool padSendDcs(const PadDcsProgram &program, uint32_t packetAddress=0) {
     return ok;
 }
 
+// Both links and the DSI hosts take a new timing at their next frame. A write that begins before that frame and ends behind it gives them the
+// timing one frame apart, and they stay apart by the difference of the two rates. Comes back with interrupts off, for the few writes only:
+// the wait itself keeps them on, because this kernel panics when they are off for 500 us. Returns the state to restore.
+boolean_t padAwaitMidFrame(unsigned lines) {
+    const bool wait = lines >= 400u && (padRead(0x36000) & padRead(0x37000) & 1u);
+    const uint64_t begin = mach_absolute_time();
+    for (;;) {
+        const boolean_t interrupts = ml_set_interrupts_enabled(FALSE);
+        if (!wait) return interrupts;
+        const unsigned a = padRead(0x360b0) & 0xffffu, b = padRead(0x370b0) & 0xffffu;
+        if (a >= 16u && b >= 16u && a + 100u < lines && b + 100u < lines) return interrupts;
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time() - begin, &ns);
+        if (ns > 1000000ull) return interrupts;
+        (void)ml_set_interrupts_enabled(interrupts);
+        IODelay(10);
+    }
+}
+
 // Program DSI0/1 active timing registers directly while DSI video engine is OFF
 // (DSI_TIMING_DB_MODE=0, matching dsi_ctrl_hw_cmn_video_mode_setup) so Frame 0
 // immediately uses the exact target Hz (e.g. 144 Hz) with zero 120/144 Hz mismatch.
@@ -194,6 +213,8 @@ void padApplyPeriods(const PadPanelTiming &m) {
     padLayoutQueued=padLayoutLatched=false;
     unsigned line = m.line(), lines = m.lines(), first = m.hpw + m.hbp;
     unsigned vstart = m.vpw + m.vbp, vend = vstart + padHeight;
+    const unsigned oldLines = padRead(0x36008) >> 16 ? padRead(0x3600c) / (padRead(0x36008) >> 16) : 0u;
+    const boolean_t interrupts = padAwaitMidFrame(oldLines);
     for (unsigned i = 0; i < 2; ++i) {
         auto *r = padDsiHost[i];
         const unsigned base = 0x36000 + i * 0x1000;
@@ -229,6 +250,7 @@ void padApplyPeriods(const PadPanelTiming &m) {
     __asm__ volatile("dsb sy" ::: "memory");
     padWrite(0x16018, 1u << 31);
     __asm__ volatile("dsb sy" ::: "memory");
+    (void)ml_set_interrupts_enabled(interrupts);
 }
 
 // Verify mode programming on both links. Use the measured counters rather

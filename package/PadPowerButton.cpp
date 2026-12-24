@@ -91,7 +91,7 @@ void monitor(IOService *display)
     int prevPwr = -1, prevUp = -1, prevDown = -1;
     bool pwrArmed = false, hidPwrDown = false;
     bool upArmed = false, downArmed = false;
-    bool sentUp = false, sentDown = false;
+    bool sentUp = false, sentDown = false, withPower = false;
     unsigned keepAwake = 1;
     PE_parse_boot_argn("opd2404-keepawake", &keepAwake, sizeof(keepAwake));
     __atomic_store_n(&gKeepAwake, keepAwake ? 1 : 0, __ATOMIC_RELEASE);
@@ -198,6 +198,12 @@ void monitor(IOService *display)
             }
         }
         if (vdOk) prevDown = downDown;
+
+        // Power with a volume key held is the hardware's forced restart or the way to fastboot. macOS repeats a held key, so the volume ran
+        // to 100 % or 0 before the tablet went off. Until both volume keys are up again none is reported.
+        if (pwrDown) withPower = true;
+        else if (!upDown && !downDown) withPower = false;
+        if (withPower) nextUp = nextDown = false;
 
         if ((nextUp != sentUp || nextDown != sentDown) && opd2404_volume_keys_send) {
             if (opd2404_volume_keys_send(nextUp, nextDown) == kIOReturnSuccess) {

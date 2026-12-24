@@ -50,6 +50,7 @@ extern "C" volatile uint32_t armcpu_wdt_freq __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_wdt_reset_started __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_last_pet_cnt __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_arm_deadline __attribute__((weak_import));
+extern "C" bool opd2404_gop_asleep() __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_panic_cnt __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_gpu_reset_cnt __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_cpu0_cnt __attribute__((weak_import));
@@ -61,8 +62,8 @@ extern "C" void __attribute__((noreturn)) armcpu_emergency_reset(uint32_t eoiInt
 static uint64_t padWatchdogArmDeadline = 0;
 static uint32_t padWatchdogGpuStallTicks = 0;
 static uint32_t padWatchdogGpuLockTicks = 0;
-static uint32_t padWatchdogGpuLastDone = 0;
-static uint32_t padWatchdogGpuLastSub = 0;
+[[maybe_unused]] static uint32_t padWatchdogGpuLastDone = 0;
+[[maybe_unused]] static uint32_t padWatchdogGpuLastSub = 0;
 extern "C" volatile uint64_t opd2404_dpu_stuck_since_cnt __attribute__((weak_import));
 extern "C" volatile uint32_t opd2404_dpu_unrecovered_fail __attribute__((weak_import));
 extern "C" bool opd2404_gop_asleep(void) __attribute__((weak_import));
@@ -520,6 +521,7 @@ extern "C" void opd2404_display_wait_snapshot(bool);
 extern "C" bool opd2404_desktop_processes_running();
 extern "C" unsigned opd2404_copy_display_wait_samples(char *, size_t);
 extern "C" unsigned opd2404_framebuffer_mode_report(char *, size_t) __attribute__((weak_import));
+extern "C" unsigned opd2404_video_layer_report(char *, size_t) __attribute__((weak_import));
 extern "C" unsigned opd2404_display_power_report(char *, size_t) __attribute__((weak_import));
 extern "C" int opd2404_capture_console_state(uint32_t *) __attribute__((weak_import));
 extern "C" uint32_t opd2404_pack_workers[2] __attribute__((weak_import));
@@ -598,10 +600,10 @@ struct PadBootFrameChunk {
 static_assert(sizeof(PadBootFrameChunk) == 4096, "OPD2404 scanout chunk must fit one UFS sector");
 
 static PadBootTraceSample padPanicSample;
-static PadBootTraceSample padGpuHangSample;
+[[maybe_unused]] static PadBootTraceSample padGpuHangSample;
 static uint64_t padTraceToken;
 static unsigned padPanicStarted;
-static unsigned padGpuHangTraceCount;
+[[maybe_unused]] static unsigned padGpuHangTraceCount;
 static unsigned padWatchdogRefreshes;
 static bool padDesktopKeepalive;
 static uint64_t padOutsideEligibleBytes;
@@ -1133,6 +1135,8 @@ extern "C" unsigned opd2404_board_clock_report(char *, size_t) __attribute__((we
 extern "C" unsigned opd2404_bluetooth_report(char *, size_t) __attribute__((weak_import));
 extern "C" unsigned opd2404_backlight_report(char *, size_t) __attribute__((weak_import));
 extern "C" unsigned opd2404_pmic_report(char *, size_t) __attribute__((weak_import));
+extern "C" unsigned opd2404_adsp_report(char *, size_t) __attribute__((weak_import));
+extern "C" unsigned opd2404_audio_driver_report(char *, size_t) __attribute__((weak_import));
 extern "C" unsigned opd2404_charger_report(char *, size_t) __attribute__((weak_import));
 extern "C" unsigned opd2404_power_button_report(char *, size_t) __attribute__((weak_import));
 extern "C" void opd2404_touch_start(void);
@@ -1345,6 +1349,8 @@ static void padCopyBootMessages(PadBootTraceSample *sample, uint64_t elapsedMs)
     if (sample->sequence % 4 == 2)
         sample->textBytes += opd2404_wifi_report(sample->text + sample->textBytes, sizeof(sample->text) - sample->textBytes);
 #endif
+    if (opd2404_video_layer_report && sample->sequence % 4 == 0)
+        sample->textBytes += opd2404_video_layer_report(sample->text + sample->textBytes, sizeof(sample->text) - sample->textBytes);
     if (opd2404_panel_mode && opd2404_panel_mode[0] && sample->sequence % 8 == 3) {
         size_t room = sizeof(sample->text) - sample->textBytes;
         int n = snprintf(sample->text + sample->textBytes, room,
@@ -1405,6 +1411,12 @@ static void padCopyBootMessages(PadBootTraceSample *sample, uint64_t elapsedMs)
         sample->textBytes += opd2404_bluetooth_report(sample->text + sample->textBytes, sizeof(sample->text) - sample->textBytes);
     if (opd2404_backlight_report && sample->sequence % 8 == 6)
         sample->textBytes += opd2404_backlight_report(sample->text + sample->textBytes,
+            sizeof(sample->text) - sample->textBytes);
+    if (opd2404_adsp_report && sample->sequence % 4 == 3)
+        sample->textBytes += opd2404_adsp_report(sample->text + sample->textBytes,
+            sizeof(sample->text) - sample->textBytes);
+    if (opd2404_audio_driver_report && sample->sequence % 8 == 7)
+        sample->textBytes += opd2404_audio_driver_report(sample->text + sample->textBytes,
             sizeof(sample->text) - sample->textBytes);
     if (opd2404_pmic_report && sample->sequence % 4 == 1)
         sample->textBytes += opd2404_pmic_report(sample->text + sample->textBytes,
@@ -2249,7 +2261,9 @@ static void padRefreshBootWatchdog(void *, wait_result_t)
             {
                 static bool padWatchdogWifiEverUp = false;
                 static uint32_t padWatchdogWifiDownTicks = 0;
-                if (&opd2404_wifi_is_up) {
+                // For his remote sessions: a minute without Wi-Fi resets the tablet. Here someone sits in front of it and may switch Wi-Fi off.
+                constexpr bool resetWithoutWifi = false;
+                if (resetWithoutWifi && &opd2404_wifi_is_up) {
                     if (opd2404_wifi_is_up()) {
                         padWatchdogWifiEverUp = true;
                         padWatchdogWifiDownTicks = 0;
@@ -2363,6 +2377,16 @@ static void padWriteBootTrace(void *context, wait_result_t result)
     unsigned captureSecond = 0;
     if (PE_get_default("opd2404-capture-second", &captureSecond, sizeof(captureSecond)) && captureSecond <= window)
         desktop.captureAtMs = captureSecond * 1000;
+    // Without scanout captures their slots hold a ring of the latest samples, see below. Nothing of an earlier start may stay in the area.
+    constexpr uint32_t ringFirst = kPadDesktopFrameFirst, ringSlots = kPadGpuHangSector - ringFirst;
+    const bool ring = stayInMacos && window && !pixels;
+    if (ring) {
+        if (auto *blank = static_cast<uint8_t *>(IOMallocZero(4096))) {
+            for (uint32_t slot = 2; slot < kPadGpuHangSector; ++slot)
+                if (hostWrite4k(0, padTraceFirst + slot, 1, blank, false) != kIOReturnSuccess) break;
+            IOFree(blank, 4096);
+        }
+    }
     uint32_t sequence = 2;
     for (; sequence <= last; ++sequence) {
         IOSleep(window && sequence > earlySamples ? lateInterval : earlyIntervalMs);
@@ -2392,6 +2416,17 @@ static void padWriteBootTrace(void *context, wait_result_t result)
             if (stayInMacos && desktopRunning && hasNonBlackPixels)
                 __atomic_store_n(&padDesktopKeepalive, true, __ATOMIC_RELEASE);
         }
+    }
+    // A freeze long after the start leaves its last two minutes here (4 KiB every 2.5 s, every 30 s while the screen is off).
+    for (uint32_t slot = 0; ring && sequence > last; slot = (slot + 1) % ringSlots, ++sequence) {
+        IOSleep(opd2404_gop_asleep && opd2404_gop_asleep() ? 30000 : 2500);
+        const uint64_t elapsed = PadGunyahWatchdog::counter() - start;
+        sample->sequence = sequence;
+        sample->displayStage = &native_legacy_stage ? native_legacy_stage : 0;
+        sample->ufsStep = native_ufs_root_step;
+        padCopyBootMessages(sample, frequency ? elapsed * 1000 / frequency : 0);
+        if (hostWrite4k(0, padTraceFirst + ringFirst + slot, 1, sample, true) != kIOReturnSuccess)
+            break;
     }
     // Once resident desktop is active, capture at most one post-window unlocked
     // snapshot and then exit instead of issuing FUA UFS writes every 5 seconds.

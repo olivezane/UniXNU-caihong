@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Native IOSurface planes. 420v/x420 are video range, 420f/xf20 full.
-// Reject tiled/private formats and unknown HDR transfer functions before
-// WindowServer relinquishes the software composition route.
-static bool padReadVideo(OSObject *surface, uint32_t format, const PadScanGeom &geom,
+// An unknown matrix or transfer function is shown with the usual one: a slightly wrong colour instead of no picture.
+// geom may grow by a line or column, see fitVideo().
+static bool padReadVideo(OSObject *surface, uint32_t format, PadScanGeom &geom,
                          pad_dpu::Video &video) {
+    opd2404_video_layer[7] = native_legacy_surface_planes(surface);
     if (native_legacy_surface_planes(surface) != 2u) return false;
     IOMemoryDescriptor *mem = native_legacy_surface_descriptor(surface);
     if (!mem || !mem->metaCast("IOMemoryDescriptor")) return false;
     const auto bytes = native_legacy_surface_allocation(surface);
-    if (bytes > mem->getLength() || mem->getLength() > 64ull<<20) return false;
+    if (bytes > mem->getLength() || mem->getLength() > 64ull<<20) { opd2404_video_layer[7] = mem->getLength(); return false; }
     pad_dpu::Plane planes[2]{};
     for (unsigned i=0; i<2; ++i) {
         planes[i] = {pad_surface_plane_offset(surface,i), native_legacy_surface_plane_stride(surface,i),
                      pad_surface_plane_width(surface,i), pad_surface_plane_height(surface,i),
                      pad_surface_plane_element(surface,i), pad_surface_plane_size(surface,i)};
     }
-    unsigned matrix = planes[0].height <= 576 ? 601 : 709;
+    const unsigned usual = planes[0].height <= 576 ? 601 : 709;
+    unsigned matrix = usual;
     uint32_t matrixSeed = 0, transferSeed = 0;
     OSObject *attr = pad_surface_copy_value(surface, "YCbCrMatrix", &matrixSeed);
     if (attr) {
@@ -23,35 +25,37 @@ static bool padReadVideo(OSObject *surface, uint32_t format, const PadScanGeom &
         if (s && s->isEqualTo("ITU_R_601_4")) matrix = 601;
         else if (s && s->isEqualTo("ITU_R_709_2")) matrix = 709;
         else if (s && s->isEqualTo("ITU_R_2020")) matrix = 2020;
-        else matrix = 0;
+        else matrix = usual;
         attr->release();
     }
     uint8_t transfer = static_cast<uint8_t>(pad_dpu::Transfer::Sdr);
     attr = pad_surface_copy_value(surface, "TransferFunction", &transferSeed);
     if (attr) {
         auto *s = OSDynamicCast(OSString, attr);
-        bool known = false;
         if (s) {
             if (s->isEqualTo("ITU_R_709_2") || s->isEqualTo("sRGB") ||
                 s->isEqualTo("ITU_R_2020") || s->isEqualTo("SMPTE_240M_1995")) {
                 transfer = static_cast<uint8_t>(pad_dpu::Transfer::Sdr);
-                known = true;
             } else if (s->isEqualTo("SMPTE_ST_2084_PQ")) {
                 transfer = static_cast<uint8_t>(pad_dpu::Transfer::Pq);
-                known = true;
             } else if (s->isEqualTo("ITU_R_2100_HLG")) {
                 transfer = static_cast<uint8_t>(pad_dpu::Transfer::Hlg);
-                known = true;
             } else if (s->isEqualTo("Linear")) {
                 transfer = static_cast<uint8_t>(pad_dpu::Transfer::Linear);
-                known = true;
             }
         }
         attr->release();
-        if (!known) return false;
     }
-    if (matrixSeed != transferSeed) return false;
-    if (!pad_dpu::validateVideo(format, geom, planes, bytes, matrix, video)) return false;
+    pad_dpu::fitVideo(format, geom, planes, bytes);
+    if (!pad_dpu::validateVideo(format, geom, planes, bytes, matrix, video)) {
+        for (unsigned i=0; i<2; ++i) {
+            const auto &p = planes[i];
+            const uint64_t seen[6] = {p.offset, p.row, p.width, p.height, p.element, p.size};
+            for (unsigned k=0; k<6; ++k) opd2404_video_layer[8 + i*6 + k] = seen[k];
+        }
+        opd2404_video_layer[20] = bytes;
+        return false;
+    }
     video.transfer = transfer;
     return true;
 }

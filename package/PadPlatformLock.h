@@ -2,7 +2,8 @@
 #pragma once
 #include <IOKit/IOLib.h>
 
-enum class PadPlatformResource { AppsSmmu, Rpmh };
+// Aoss: the mailbox of the always-on processor.
+enum class PadPlatformResource { AppsSmmu, Rpmh, Aoss };
 extern "C" IOLock *padPlatformLock(PadPlatformResource resource);
 class PadPlatformGuard {
     IOLock *mutex;

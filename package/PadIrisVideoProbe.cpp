@@ -53,7 +53,7 @@ volatile int opd2404_vtpv_attach_rc;
 
 IOLock *padPlatformLock(PadPlatformResource resource)
 {
-    static IOLock *locks[2];
+    static IOLock *locks[3];
     IOLock *&lock = locks[static_cast<unsigned>(resource)];
     IOLock *expected = __atomic_load_n(&lock, __ATOMIC_ACQUIRE);
     if (expected) return expected;

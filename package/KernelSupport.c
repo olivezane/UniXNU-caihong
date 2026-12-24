@@ -1004,6 +1004,8 @@ uint32_t opd2404_panel_hz_switches = 0;
 /* [0]=up, [1]=dn, [2]=video, [3]=max_hold_us, [4]=confirm_fails, [5]=input_wakes, [6..12]=residency_ms(30,48,50,60,90,120,144) */
 uint64_t opd2404_panel_auto_stats[16];
 uint32_t opd2404_dpu_detach_stats[52];
+uint64_t opd2404_video_layer[21];
+uint64_t opd2404_cover_address;   // PadCoverAddress.h
 int opd2404_dpu_ubwc_scanout = 2;
 uint32_t opd2404_dpu_ubwc_flips = 0;
 extern int opd2404_panel_set_hz(int hz) __attribute__((weak_import));
@@ -1031,6 +1033,70 @@ pad_panel_hz SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_panel_hz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, pad_panel_hz, "I", "OPD2404 CSOT refresh (0=auto, 30/48/50/60/90/120/144 Hz)");
+
+// Test images only (UNIXNU_PAD_SCREEN_DIAG=1 at build time): the picture switches work without root, and hw.opd2404_dpu_region returns a small
+// rectangle of the picture as the display controller sends it to the panel, hw.opd2404_touch_inject puts a finger on the panel. Both go around the
+// permissions of macOS, so an image for daily use must not have them.
+#if defined(XNU_PAD_SCREEN_DIAG)
+#define PAD_DIAG_ANYBODY CTLFLAG_ANYBODY
+extern int opd2404_dpu_capture_region(const unsigned *, uint32_t *) __attribute__((weak_import));
+extern volatile uint32_t native_adreno_impw_seed_skip __attribute__((weak_import));
+extern volatile uint32_t native_adreno_maint_all __attribute__((weak_import));
+extern uint32_t opd2404_import_read_snoops __attribute__((weak_import));
+static uint32_t opd2404_gpu_sync_mode, opd2404_gpu_sync_snoops;
+static int
+pad_dpu_region SYSCTL_HANDLER_ARGS
+{
+    unsigned r[4];   // x, y, width, height in panel pixels
+    if (!req->newptr || req->newlen != sizeof(r) || !opd2404_dpu_capture_region) return EINVAL;
+    int error = SYSCTL_IN(req, r, sizeof(r));
+    if (error) return error;
+    if (!r[2] || !r[3] || r[2] > 512 || r[3] > 256 || r[0] > 3000 - r[2] || r[1] > 2120 - r[3]) return EINVAL;
+    const vm_size_t bytes = (vm_size_t)r[2] * r[3] * 4;
+    if (req->oldlen < bytes) return ENOMEM;
+    uint32_t *out = kalloc_data(bytes, Z_WAITOK | Z_ZERO);
+    if (!out) return ENOMEM;
+    error = opd2404_dpu_capture_region(r, out) ? EIO : SYSCTL_OUT(req, out, bytes);
+    kfree_data(out, bytes);
+    return error;
+}
+extern int opd2404_touch_inject(unsigned, unsigned, bool) __attribute__((weak_import));
+static int
+pad_touch_inject SYSCTL_HANDLER_ARGS
+{
+    unsigned t[3];   // x, y in panel pixels, finger down
+    if (!req->newptr || req->newlen != sizeof(t)) return EINVAL;
+    const int error = SYSCTL_IN(req, t, sizeof(t));
+    if (error) return error;
+    if (t[0] >= 3000 || t[1] >= 2120 || t[2] > 1) return EINVAL;
+    return opd2404_touch_inject && !opd2404_touch_inject(t[0], t[1], t[2] != 0) ? 0 : ENODEV;
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_touch_inject, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
+    NULL, 0, pad_touch_inject, "S", "Test image: one finger on the panel");
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_region, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
+    NULL, 0, pad_dpu_region, "S", "Test image: a rectangle of the picture on the panel");
+// 1: clean an imported surface even when the client says it did not write it. 2: maintain every mapped import on every submission.
+// 4: clean read-only imports instead of relying on the GPU to look into the CPU caches (imports mapped from now on).
+static int
+pad_gpu_sync SYSCTL_HANDLER_ARGS
+{
+    int requested = 0, changed = 0;
+    const int error = sysctl_io_number(req, (int)opd2404_gpu_sync_mode, sizeof(int), &requested, &changed);
+    if (error || !changed) return error;
+    if (requested < 0 || requested > 7) return EINVAL;
+    if (!&native_adreno_impw_seed_skip || !&native_adreno_maint_all || !&opd2404_import_read_snoops) return ENODEV;
+    if (!(opd2404_gpu_sync_mode & 4)) opd2404_gpu_sync_snoops = opd2404_import_read_snoops;
+    __atomic_store_n(&opd2404_import_read_snoops, requested & 4 ? 0 : opd2404_gpu_sync_snoops, __ATOMIC_RELEASE);
+    native_adreno_impw_seed_skip = requested & 1 ? 0 : 2;
+    native_adreno_maint_all = requested & 2 ? 1 : 0;
+    __atomic_store_n(&opd2404_gpu_sync_mode, (uint32_t)requested, __ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_gpu_sync, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
+    NULL, 0, pad_gpu_sync, "I", "Test image: switch cache shortcuts of the GPU driver off");
+#else
+#define PAD_DIAG_ANYBODY 0
+#endif
 
 extern int opd2404_panel_set_cabc(unsigned) __attribute__((weak_import));
 extern int opd2404_dpu_capture(unsigned, uint16_t *, unsigned, unsigned) __attribute__((weak_import));
@@ -1510,7 +1576,7 @@ pad_dpu_ubwc_scanout_sysctl SYSCTL_HANDLER_ARGS
     __atomic_store_n(&opd2404_dpu_ubwc_scanout, requested, __ATOMIC_RELAXED);
     return 0;
 }
-SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_ubwc_scanout, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_ubwc_scanout, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | PAD_DIAG_ANYBODY,
     NULL, 0, pad_dpu_ubwc_scanout_sysctl, "I", "Enable OPD2404 DPU UBWC 4.0 direct scanout (0=off, 1=apps, 2=all)");
 
 static int
@@ -1571,7 +1637,7 @@ pad_dpu_concurrent_wb SYSCTL_HANDLER_ARGS
 {
     return pad_set_boolean(&opd2404_dpu_concurrent_wb,req);
 }
-SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_concurrent_wb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_concurrent_wb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | PAD_DIAG_ANYBODY,
     NULL, 0, pad_dpu_concurrent_wb, "I", "Allow scanout to advance during DCWB hardware waits");
 
 static int
@@ -1579,7 +1645,7 @@ pad_dpu_reuse_layout SYSCTL_HANDLER_ARGS
 {
     return pad_set_boolean(&opd2404_dpu_reuse_layout,req);
 }
-SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_reuse_layout, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_reuse_layout, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | PAD_DIAG_ANYBODY,
     NULL, 0, pad_dpu_reuse_layout, "I", "Reuse a latched DPU layout on address-only flips");
 
 static int
@@ -1587,7 +1653,7 @@ pad_dpu_skip_gpu_clean SYSCTL_HANDLER_ARGS
 {
     return pad_set_boolean(&opd2404_dpu_skip_gpu_clean, req);
 }
-SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_skip_gpu_clean, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_skip_gpu_clean, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | PAD_DIAG_ANYBODY,
     NULL, 0, pad_dpu_skip_gpu_clean, "I", "Skip redundant CPU scanout clean when Adreno already cleaned and invalidated the surface");
 
 static int
@@ -1595,7 +1661,7 @@ pad_dpu_shared_clean SYSCTL_HANDLER_ARGS
 {
     return pad_set_boolean(&opd2404_dpu_shared_clean, req);
 }
-SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_shared_clean, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_shared_clean, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | PAD_DIAG_ANYBODY,
     NULL, 0, pad_dpu_shared_clean, "I", "Distribute remaining direct scanout cache ranges between the caller and its worker");
 
 static int
@@ -1604,7 +1670,7 @@ pad_dpu_swap_overlap SYSCTL_HANDLER_ARGS
     return pad_set_boolean(&opd2404_dpu_overlap_mode, req);
 }
 
-SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_swap_overlap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_dpu_swap_overlap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | PAD_DIAG_ANYBODY,
     NULL, 0, pad_dpu_swap_overlap, "I", "Queue the next direct display swap while the programmed frame awaits vblank");
 #endif
 
@@ -1634,7 +1700,7 @@ pad_gpu_ifpc_pause SYSCTL_HANDLER_ARGS
 {
     return pad_set_boolean(&opd2404_gpu_ifpc_pause, req);
 }
-SYSCTL_PROC(_hw, OID_AUTO, opd2404_gpu_ifpc_pause, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_gpu_ifpc_pause, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | PAD_DIAG_ANYBODY,
     NULL, 0, pad_gpu_ifpc_pause, "I", "Hold GMU keepalive to pause A750 IFPC");
 static int
 pad_gpu_bcl SYSCTL_HANDLER_ARGS
@@ -1658,7 +1724,7 @@ pad_gpu_min_level SYSCTL_HANDLER_ARGS
 {
     return pad_gpu_level_bound(&opd2404_gpu_min_level, req);
 }
-SYSCTL_PROC(_hw, OID_AUTO, opd2404_gpu_min_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_gpu_min_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | PAD_DIAG_ANYBODY,
     NULL, 0, pad_gpu_min_level, "I", "Optional minimum A750 DCVS OPP level (0=auto, 1..12)");
 static int
 pad_gpu_max_level SYSCTL_HANDLER_ARGS

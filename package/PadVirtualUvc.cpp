@@ -350,6 +350,11 @@ public:
     uint32_t PORT_GET_SPEED() override {
         return powered ? kUsbSpeedHigh : 8u /* None */;
     }
+    // A port that is signalled while it has no device yet forces itself down to this level (interruptOccurred), for a full second and with
+    // every reset refused meanwhile. The signal of the power-up races with our reset; on a busy start it won and there was no camera.
+    uint32_t PORT_LOWEST_POWER() override {
+        return powered ? 3u /* On */ : 0u;
+    }
 };
 
 OSDefineMetaClassAndStructors(PadVirtualUvcPort, AppleUSBHostPort)

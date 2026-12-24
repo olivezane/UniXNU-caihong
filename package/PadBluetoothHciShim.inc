@@ -8,6 +8,7 @@
 // are answered locally with Command Complete events so stock macOS bluetoothd
 // initializes and operates the WCN7850 radio without userspace modifications.
 #pragma once
+#include "PadCoverAddress.h"
 
 struct PadBtVscShim {
     // Outgoing H4 frame reassembly buffer (/dev/cu.BLTH -> WCN7850)
@@ -25,7 +26,7 @@ struct PadBtVscShim {
     // so stock macOS bluetoothd sees 0x0c5a/0x0c5b (Default Erroneous Data
     // Reporting) supported, matching the commands intercepted below.
     struct RxFramer {
-        uint8_t hdr[7];
+        uint8_t hdr[15];                                  // up to the peer's address of an LE Connection Complete event
         size_t pos;
         size_t total;
         bool patchCmdMask;
@@ -42,6 +43,19 @@ struct PadBtVscShim {
     uint32_t leSanitizeLogs;
     uint32_t leSanitizedCount;
     uint8_t lastScanEnable;
+
+    // The official keyboard goes silent about 2 s after its last data when it may skip 22 connection events, which is what macOS gives every
+    // LE keyboard; the link then times out (reason 0x08), every 4 s. It asks for no skipped events and 5 s itself, and macOS refuses that.
+    // So its own two values go into macOS's command. Other devices keep what macOS chooses.
+    struct Link { uint64_t peer; uint16_t handle; } links[8];
+    uint32_t linkPos, linkFixes;
+    uint64_t keyboard;                                    // pad_cover::addressKey(), 0 while unknown
+    void noteEvent(const RxFramer &f) {                   // the first 15 bytes are there
+        if (f.hdr[0] != 0x04 || f.hdr[1] != 0x3e || (f.hdr[3] != 0x01 && f.hdr[3] != 0x0a && f.hdr[3] != 0x29) || f.hdr[4]) return;
+        const uint16_t handle = uint16_t((f.hdr[5] | f.hdr[6] << 8) & 0xfff);
+        for (auto &l : links) if (l.peer && l.handle == handle) l = {};
+        links[linkPos++ % 8u] = {pad_cover::addressKey(f.hdr + 9), handle};
+    }
 
     // Small ring buffer of recent forwarded standard HCI commands so any
     // controller rejection logs the exact transmitted parameters.
@@ -65,6 +79,7 @@ struct PadBtVscShim {
         lastScanEnable = 0xff;
         txRingPos = 0;
         for (auto &r : txRing) r = {};
+        for (auto &l : links) l = {};
     }
 
     void recordTx(uint16_t opcode, const uint8_t *params, uint8_t plen) {
@@ -179,6 +194,15 @@ struct PadBtVscShim {
                           origOat, params[1]);
                 }
             }
+        } else if (opcode == 0x2013u && plen == 14u) {
+            // HCI_LE_Connection_Update: Max_Latency at params[6], Supervision_Timeout (10 ms) at params[8].
+            const uint16_t handle = uint16_t((params[0] | params[1] << 8) & 0xfff);
+            for (const auto &l : links) {
+                if (!keyboard || l.peer != keyboard || l.handle != handle) continue;
+                params[6] = params[7] = 0;
+                if ((params[8] | params[9] << 8) < 500) { params[8] = 500 & 0xff; params[9] = 500 >> 8; }
+                ++linkFixes;
+            }
         } else if (opcode == 0x0c1au && plen == 1u) {
             // HCI_Write_Scan_Enable: log Classic Inquiry/Page Scan transitions.
             lastScanEnable = params[0];
@@ -226,6 +250,7 @@ struct PadBtVscShim {
             }
         }
         ++f.pos;
+        if (logPatch && f.pos == sizeof(f.hdr)) noteEvent(f);
         if (f.pos >= f.total) {
             f.pos = 0;
             f.total = 0;

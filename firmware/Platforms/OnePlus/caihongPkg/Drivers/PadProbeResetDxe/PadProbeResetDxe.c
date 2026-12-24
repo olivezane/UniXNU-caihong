@@ -1530,6 +1530,8 @@ ReadUfsGpt (VOID)
 // Keep this group in sync with the board's DarwinBoot handoff patch.
 STATIC CONST EFI_GUID mPadHandoff = { 0x8b8b01e2, 0xd703, 0x4884, { 0xa4, 0x34, 0x62, 0xa6, 0x52, 0xdb, 0xc1, 0x83 } };
 
+#define PAD_USERDATA_BLOCKS  120017167ULL
+
 STATIC BOOLEAN
 IsPadBootPartition (EFI_HANDLE Handle)
 {
@@ -1545,6 +1547,11 @@ IsPadBootPartition (EFI_HANDLE Handle)
     }
     HARDDRIVE_DEVICE_PATH Part;
     CopyMem (&Part, Node, sizeof (Part));
+    // macOS-only layout: the boot volume is the start of the stock userdata partition (scripts/build_userdata_image.py).
+    if (Part.PartitionNumber == 14) {
+      return Part.PartitionStart == 3769068ULL && Part.PartitionSize == PAD_USERDATA_BLOCKS &&
+             Part.SignatureType == SIGNATURE_TYPE_GUID;
+    }
     return Part.PartitionNumber == 15 &&
            (Part.PartitionStart == 97571584ULL || Part.PartitionStart == 45142784ULL || Part.PartitionStart == 26792704ULL) &&
            Part.PartitionSize == 262144ULL &&
@@ -1612,7 +1619,7 @@ ReadPadUfsBoot (VOID)
     if (!IsPadBootPartition (Handles[Index]) ||
         EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiBlockIoProtocolGuid, (VOID **)&Block)) ||
         !Block->Media || !Block->Media->LogicalPartition || Block->Media->BlockSize != 4096 ||
-        Block->Media->LastBlock != 262143ULL) {
+        (Block->Media->LastBlock != 262143ULL && Block->Media->LastBlock != PAD_USERDATA_BLOCKS - 1)) {
       continue;
     }
     State = 1;
@@ -1656,6 +1663,15 @@ SaveHandoffLog (EFI_EVENT Event, VOID *Context)
 
 #if PAD_PROBE_HANDOFF_WATCHDOG
 STATIC EFI_GUID mHandoffWatchdogGuid = PAD_HANDOFF_WATCHDOG_GUID;
+
+#if PAD_RAM_PAYLOAD
+// Unpacking the kernel from the RAM disk takes longer than reading it from UFS. The firmware deadline still ends a hang.
+STATIC VOID EFIAPI
+KeepWatchdogWhileLoading (EFI_EVENT Event, VOID *Context)
+{
+  RefreshWatchdog ();
+}
+#endif
 
 #if PAD_PROBE_HANDOFF_WATCHDOG == 1
 // The first-stage tree can be in the Android kernel staging area even for a
@@ -2033,6 +2049,14 @@ PadProbeResetEntry (EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     }
   }
   DEBUG ((DEBUG_WARN, "OPD2404-PROBE: UFS Block I/O notification %r\n", Status));
+#endif
+#if PAD_RAM_PAYLOAD && PAD_PROBE_HANDOFF_WATCHDOG
+  EFI_EVENT LoadingEvent;
+  Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, KeepWatchdogWhileLoading, NULL, &LoadingEvent);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->SetTimer (LoadingEvent, TimerPeriodic, 5 * 10000000ULL);
+  }
+  DEBUG ((DEBUG_WARN, "OPD2404-PROBE: watchdog refresh while loading %r\n", Status));
 #endif
   Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, ReportGop, NULL,
                              &gEfiEventReadyToBootGuid, &ReadyEvent);

@@ -94,6 +94,10 @@ READ_LOCK_STATUS   = TRUE
   !include Include/DXE.inc
   !include Include/RAW.inc
 !endif
+!if $(PAD_RAM_PAYLOAD) == 1
+  INF caihongPkg/Drivers/PadInitrdDxe/PadInitrdDxe.inf
+  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+!endif
 
 !if $(PAD_LATE_NATIVE_DISPLAY) == 1
   FILE FREEFORM = 5776232E-082D-4B75-9A0E-FE1D13F7A5D9 {
@@ -130,6 +134,9 @@ READ_LOCK_STATUS   = TRUE
 !endif
 !if $(PAD_PROBE_USB_LOG) == 1
   INF caihongPkg/Drivers/PadUsbLogDxe/PadUsbLogDxe.inf
+!endif
+!if $(PAD_TRACE_VIEW) == 1
+  INF caihongPkg/Drivers/PadTraceViewDxe/PadTraceViewDxe.inf
 !endif
   INF DarwinBootPkg/Driver/DarwinBoot.inf
 

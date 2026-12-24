@@ -63,7 +63,7 @@ static PadAudioHphState *gHphCtl;
 static PadAudioClockEntry *gClk;
 static int16_t *gOut, *gIn, *gDpOut, *gHphOut;
 static UInt32 gIoUsers, gDpIoUsers, gHphIoUsers;
-static Float32 gVolume = 1.0f;
+static Float32 gVolume = 0.5f;   // at the first start, see loadVolume
 static Float32 gDpVolume = 1.0f;
 static Float32 gHphVolume = 1.0f;
 static Float64 gHostTicksPerFrame;
@@ -216,10 +216,29 @@ static void keepImageResident(void) {
     }
 }
 
+/* coreaudiod does not keep a plug-in's volume: without this every start began at full volume. */
+static CFStringRef volumeKey(AudioObjectID o) { return o == kVolume ? CFSTR("volume") : o == kDpVolume ? CFSTR("volume-dp") : CFSTR("volume-hph"); }
+static void saveVolume(AudioObjectID o, Float32 v) {
+    CFNumberRef n = CFNumberCreate(NULL, kCFNumberFloat32Type, &v);
+    if (!n) return;
+    (void)gHost->WriteToStorage(gHost, volumeKey(o), n);
+    CFRelease(n);
+}
+static void loadVolume(AudioObjectID o, Float32 *v) {
+    CFPropertyListRef p = NULL;
+    Float32 f = 0;
+    if (gHost->CopyFromStorage(gHost, volumeKey(o), &p) == 0 && p && CFGetTypeID(p) == CFNumberGetTypeID() &&
+        CFNumberGetValue((CFNumberRef)p, kCFNumberFloat32Type, &f) && f >= 0.0f && f <= 1.0f) *v = f;
+    if (p) CFRelease(p);
+}
+
 static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRef host) {
     keepImageResident();
     (void)d;
     gHost = host;
+    loadVolume(kVolume, &gVolume);
+    loadVolume(kDpVolume, &gDpVolume);
+    loadVolume(kHphVolume, &gHphVolume);
     pthread_mutex_lock(&gLock);
     const int connected = connectService();
     if (!gWatchStarted) {
@@ -276,7 +295,8 @@ static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o
     return HasProperty(d, o, pid, a) ? 0 : kAudioHardwareUnknownPropertyError;
 }
 
-static const Float32 kMinDb = -36.0f;
+// The range of a Mac's built-in speakers. With -36 dB the middle of the slider was only 9 dB below full level, too loud.
+static const Float32 kMinDb = -63.5f;
 static Float32 toDb(Float32 scalar) { const Float32 r = 1.0f - (scalar < 0 ? 0 : scalar > 1 ? 1 : scalar); return kMinDb * r * r; }
 static Float32 toScalar(Float32 db) { return db <= kMinDb ? 0.0f : db >= 0 ? 1.0f : 1.0f - sqrtf(db / kMinDb); }
 static Float32 gainFor(Float32 vol) { return vol <= 0.0f ? 0.0f : powf(10.0f, toDb(vol) / 20.0f); }
@@ -306,6 +326,7 @@ static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a
             {kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}
         };
         gHost->PropertiesChanged(gHost, o, 2, changed);
+        saveVolume(o, v);
         return 0;
     }
     if ((o == kOutStream || o == kInStream || o == kDpOutStream || o == kHphOutStream) &&

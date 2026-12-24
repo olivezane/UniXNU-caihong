@@ -248,6 +248,7 @@ peerDidRequestPairing:(CBPeer *)peer
     (void)pairingAgent;
     self.paired = YES;
     self.lastEvent = @"paired";
+    if (self.activePeripheral && [self.activePeripheral.identifier isEqual:peer.identifier]) save_cover_uuid(peer.identifier);
     if (self.verbose) {
         printf("BLE_PAIR_COMPLETE uuid=%s\n", [peer.identifier.UUIDString UTF8String]);
         fflush(stdout);
@@ -305,6 +306,8 @@ peerDidRequestPairing:(CBPeer *)peer
         if ([peripheral.identifier.UUIDString caseInsensitiveCompare:self.targetHint] == NSOrderedSame) {
             return YES;
         }
+        // A name is no proof: once the keyboard is known, another device of that name is not it.
+        if (!self.verbose) return NO;
         if (name && [[name lowercaseString] containsString:[self.targetHint lowercaseString]]) {
             return YES;
         }
@@ -387,7 +390,7 @@ peerDidRequestPairing:(CBPeer *)peer
     [self.reportIds removeAllObjects];
     self.paired = cb_agent_is_paired(self.pairingAgent, peripheral);
     self.lastEvent = @"connected";
-    save_cover_uuid(peripheral.identifier);
+    if (self.paired) save_cover_uuid(peripheral.identifier);
     if (self.verbose) {
         printf("BLE_CONNECTED uuid=%s name=%s paired=%d\n",
                [peripheral.identifier.UUIDString UTF8String],
@@ -636,14 +639,6 @@ didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
         coverd_bt_hid_cb cb = __atomic_load_n(&g_hid_cb, __ATOMIC_ACQUIRE);
         if (repNum && cb) {
             self.rxPackets += 1;
-            if (!self.verbose && self.rxPackets <= 10) {
-                fprintf(stderr, "coverd_bt: rx #%u repId=%u len=%lu hex=",
-                        self.rxPackets, (unsigned)[repNum unsignedCharValue], (unsigned long)d.length);
-                const uint8_t *b = (const uint8_t *)d.bytes;
-                for (NSUInteger i = 0; i < d.length && i < 32; ++i) fprintf(stderr, "%02x", b[i]);
-                fprintf(stderr, "\n");
-                fflush(stderr);
-            }
             cb((uint8_t)[repNum unsignedCharValue], (const uint8_t *)d.bytes, d.length);
         }
     }
@@ -1028,6 +1023,16 @@ static IOBluetoothDevice *find_iobt_cover(const char *cover_mac) {
 
 static NSUUID *resolve_cover_uuid(const char *cover_mac) {
     NSUUID *saved = load_cover_uuid();
+    if (saved && g_daemon_cb) {
+        // Paired anew by hand in System Settings: that one counts, not the one from before.
+        NSUUID *other = nil;
+        for (CBPeer *peer in cb_agent_paired_peers(g_daemon_cb.pairingAgent)) {
+            NSString *nm = [peer respondsToSelector:@selector(name)] ? [(id)peer name] : nil;
+            if ([peer.identifier isEqual:saved]) return saved;
+            if (is_cover_name(nm)) other = peer.identifier;
+        }
+        if (other) return other;
+    }
     if (saved) return saved;
     IOBluetoothDevice *dev = find_iobt_cover(cover_mac);
     if (dev && dev.name.length == 36) {
@@ -1080,7 +1085,7 @@ void coverd_bt_query(const char *cover_mac, CoverNativeBtStatus *out) {
                 NSArray<CBPeripheral *> *hid =
                     [g_daemon_cb.central retrieveConnectedPeripheralsWithServices:@[[CBUUID UUIDWithString:@"1812"]]];
                 for (CBPeripheral *p in hid) {
-                    if (is_cover_name(p.name) || (knownUid && [p.identifier isEqual:knownUid])) {
+                    if (knownUid ? [p.identifier isEqual:knownUid] : is_cover_name(p.name)) {
                         out->connected = true;
                         if (cb_agent_is_paired(g_daemon_cb.pairingAgent, p)) out->paired = true;
                         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
@@ -1177,10 +1182,12 @@ void coverd_bt_on_detached(const char *cover_mac, CoverNativeBtStatus *out) {
                 // initiated connectPeripheral: on the retrieved HID peripheral.
                 return;
             }
+            BOOL waiting = NO;
             // Direct connect to known paired cover UUID (works for directed adv and unnamed cached peers)
             if (knownUid && (!g_daemon_cb.activePeripheral || (now - g_daemon_cb.lastConnectAttempt >= 6.0))) {
                 NSArray<CBPeripheral *> *known = [g_daemon_cb.central retrievePeripheralsWithIdentifiers:@[knownUid]];
                 if (known.count > 0) {
+                    waiting = YES;
                     CBPeripheral *p = known[0];
                     fprintf(stderr, "coverd_bt: direct connect known uuid=%s state=%ld\n",
                             [knownUid.UUIDString UTF8String], (long)p.state);
@@ -1191,8 +1198,8 @@ void coverd_bt_on_detached(const char *cover_mac, CoverNativeBtStatus *out) {
                     [g_daemon_cb.central connectPeripheral:p options:nil];
                 }
             }
-            // Also scan for HID (0x1812) peripherals when not already scanning or mid-connect
-            if (!g_daemon_cb.isScanning &&
+            // Scan only for a keyboard not known yet: the pending connection above finds a known one, and scanning all the time costs power.
+            if (!knownUid && !waiting && !g_daemon_cb.isScanning &&
                 (!g_daemon_cb.activePeripheral || (now - g_daemon_cb.lastConnectAttempt >= 2.0))) {
                 g_daemon_cb.isScanning = YES;
                 fprintf(stderr, "coverd_bt: start HID (1812) scan\n");

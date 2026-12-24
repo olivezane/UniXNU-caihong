@@ -365,6 +365,8 @@ extern "C" int opd2404_rpmh_program_sleep_wake(bool enable) {
         if (r.addr == gSleepCxAddr) haveCx = true;
         addrs[count] = r.addr;
         sleepVals[count] = (r.slave == 3u) ? 0u : (1u << 30); // ARC=0 (off), BCM=0 bw + commit
+        // The DSP keeps running while the processor sleeps, so its rails keep their level.
+        if (r.active & (1u << OPD2404_RPMH_CLIENT_ADSP)) sleepVals[count] = r.lastAgg;
         wakeVals[count] = r.lastAgg;
         ++count;
     }
@@ -425,7 +427,7 @@ extern "C" unsigned opd2404_rpmh_report(char *buf, size_t size) {
         for (unsigned i = 0; i < cnt; ++i) {
             const auto &r = snap[i];
             app(" [%#x=%#x:", r.addr, r.lastAgg);
-            static const char kTag[4] = {'D', 'C', 'I', 'P'};
+            static const char kTag[OPD2404_RPMH_CLIENT_COUNT] = {'D', 'C', 'I', 'P', 'A'};
             for (unsigned c = 0; c < OPD2404_RPMH_CLIENT_COUNT; ++c) {
                 if (r.active & (1u << c)) app("%c=%x,", kTag[c], r.votes[c]);
             }

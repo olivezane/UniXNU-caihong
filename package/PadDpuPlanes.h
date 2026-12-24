@@ -60,6 +60,8 @@ struct FetchLayout {
 struct Plane {
     uint64_t offset, row, width, height, element, size;
 };
+// The scaler goes up to 20. A movie's chroma is scaled twice as much as its luma, so 8 is 16 there: enough for 640x360 on the whole screen.
+inline uint32_t maxUpscale(const Video &v) { return v.enabled() ? 8u : 4u; }
 inline bool videoFormat(uint32_t f) {
     return f == 0x34323076u || f == 0x34323066u || f == 0x78343230u || f == 0x78663230u;
 }
@@ -85,6 +87,31 @@ inline bool validateVideo(uint32_t f, const Geometry &g, const Plane (&plane)[2]
            uint32_t(plane[1].row), uint32_t(end), uint16_t(matrix), ten,
            f == 0x34323066u || f == 0x78663230u, 0u};
     return true;
+}
+// WindowServer resends a refused frame forever, so a movie that only needs its crop or its description adjusted must not be refused. 4:2:0 is
+// fetched in pairs: widen an odd crop by the missing line, as far as the planes go. validateVideo() still checks every bound afterwards.
+inline void fitVideo(uint32_t f, Geometry &g, Plane (&plane)[2], uint64_t bytes) {
+    const bool ten = f == 0x78343230u || f == 0x78663230u;
+    if (!g.sw || !g.sh || g.sx > 16384u || g.sy > 16384u || g.sw > 16384u || g.sh > 16384u) return;
+    for (unsigned i = 0; i < 2; ++i) {
+        auto &p = plane[i];
+        p.element = (ten ? 2u : 1u) << i;   // given by the format; not every producer fills it in
+        const uint64_t limit = !i && plane[1].offset > p.offset && plane[1].offset < bytes ? plane[1].offset : bytes;
+        if (p.offset >= limit || p.row > 65535u || p.height > 16384u) continue;
+        // The software decoder's surfaces have a border around the picture and count it twice: the size it gives reaches into the next
+        // plane or past the end (this tablet, 640x360). Only the lines that are fetched have to fit, and those are checked.
+        if (!p.size) p.size = p.row * p.height;
+        if (p.size > limit - p.offset) p.size = limit - p.offset;
+    }
+    const auto pairs = [](uint32_t &start, uint32_t &size, uint64_t luma, uint64_t chroma) {
+        const uint64_t limit = luma / 2 < chroma ? luma & ~1ull : chroma * 2;
+        const uint32_t first = start & ~1u;
+        uint64_t end = (uint64_t(start) + size + 1u) & ~1ull;
+        if (end > limit && end - limit <= 2u) end = limit;
+        if (end > first) { start = first; size = uint32_t(end - first); }
+    };
+    pairs(g.sx, g.sw, plane[0].width, plane[1].width);
+    pairs(g.sy, g.sh, plane[0].height, plane[1].height);
 }
 struct Mixer {
     int vig, dma;

@@ -493,6 +493,7 @@ void worker(void *,wait_result_t) {
             vscShim.drainRx(deliverShimRx);
             if (active) {
                 for (unsigned frames = 0; frames < 8; ++frames) {
+                    vscShim.keyboard = &opd2404_cover_address ? __atomic_load_n(&opd2404_cover_address, __ATOMIC_ACQUIRE) : 0;
                     const int action = vscShim.pullFrame(qbt_transport_tx_take);
                     if (action == 2) {
                         vscShim.drainRx(deliverShimRx);
@@ -597,9 +598,9 @@ extern "C" unsigned opd2404_bluetooth_report(char *out,size_t room) {
         if (generation == __atomic_load_n(&closedGeneration,__ATOMIC_RELAXED) && extra>0 && size_t(extra)<room-n) n+=extra;
     }
     if (vscShim.vscCount || vscShim.stdErrors) {
-        int extra = snprintf(out+n, room-n, "OPD2404 bt-shim: vsc=%u unique=%u std_err=%u last_err=%x scan_en=%x le_san=%u has_rand=%u",
+        int extra = snprintf(out+n, room-n, "OPD2404 bt-shim: vsc=%u unique=%u std_err=%u last_err=%x scan_en=%x le_san=%u has_rand=%u kb_known=%u kb_links=%u",
                              vscShim.vscCount, vscShim.vscUnique, vscShim.stdErrors, vscShim.lastStdError,
-                             unsigned(vscShim.lastScanEnable), vscShim.leSanitizedCount, unsigned(vscShim.hasRandomAddress));
+                             unsigned(vscShim.lastScanEnable), vscShim.leSanitizedCount, unsigned(vscShim.hasRandomAddress), unsigned(vscShim.keyboard != 0), vscShim.linkFixes);
         if (extra > 0 && size_t(extra) < room-n) n += extra;
         if (vscShim.vscUnique) {
             const uint32_t lim = vscShim.vscUnique < 24u ? vscShim.vscUnique : 24u;

@@ -1960,6 +1960,7 @@ bool micRails()
                 IOSleep(2);
                 const unsigned m = qcom_rpmh_finish(&layout, kTcs, writes, 16);
                 for (unsigned i = 0; i < m; ++i) wr32(rsc.va, 0xd00u + writes[i].offset, writes[i].value);
+                wr32(rsc.va, 0xd00u + kTcs * layout.tcs_stride + layout.wait_for_cmpl, 0u);   // as in PadUsbDwc3.cpp
             };
             // OPD2404 WCD939x rails: ldob15 (1.8 V), ldoc3 (1.2 V px), bobb1 (3.296 V micbias)
             static const struct { const char *name; uint32_t mv; bool setNpm; bool required; } kRails[] = {

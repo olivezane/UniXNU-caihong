@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include "PadDpuRm.h"
+#include <initializer_list>
 
 using pad_dpu::Geometry;
 using pad_dpu::Video;
@@ -128,6 +129,56 @@ int main() {
             if (p.items[i].layer == 1) { assert(p.items[i].stage == 6); sawUi = true; }
         }
         assert(sawVid && sawUi);
+    }
+
+    // 8. The page Safari showed on the tablet: desktop, pointer and a 640x360 movie, in the page and on the whole screen.
+    {
+        bool act[4] = {true, true, true, false};
+        Geometry g[4] = {{0, 0, 3000, 2120, 0, 0, 3000, 2120}, {0, 0, 128, 128, 1490, 1050, 128, 128},
+                         {0, 0, 640, 360, 112, 606, 1724, 970}, {}};
+        Video v[4]{};
+        v[2].uvPitch = 832; v[2].matrix = 601;
+        LayerCaps caps[4] = {{true}, {true}, {false}, {}};
+        for (const bool dma45 : {true, false}) {
+            Plan p{};
+            act[1] = dma45;   // an external display takes DMA4 and DMA5; then there is no pipe left for the pointer over a wide movie
+            g[2] = {0, 0, 640, 360, 112, 606, 1724, 970};
+            assert(allocate(act, g, v, caps, dma45, true, p));
+            g[2] = {0, 0, 640, 360, 0, 216, 3000, 1688};
+            assert(allocate(act, g, v, caps, dma45, true, p));
+            g[2] = {0, 0, 370, 208, 0, 216, 3000, 1688};   // more than 8 times
+            assert(!allocate(act, g, v, caps, dma45, true, p));
+        }
+        act[1] = true;
+        caps[0] = {false};   // the desktop is compressed: each of its pipes serves one rectangle
+        Plan p{};
+        g[2] = {0, 0, 640, 360, 112, 606, 1724, 970};
+        assert(allocate(act, g, v, caps, true, true, p));
+        g[2] = {0, 0, 640, 360, 0, 216, 3000, 1688};
+        assert(allocate(act, g, v, caps, true, true, p));
+    }
+
+    // A desktop size other than the panel's (1600x1130, image 104): the scaled desktop takes all four VIGs, so a scaled pointer finds no pipe
+    // and the picture stood still. Shown at its own size it goes to the DMA pipes, wherever it is.
+    {
+        bool act[4] = {true, true, false, false};
+        Geometry g[4]{};
+        g[0] = {0, 0, 1600, 1130, 0, 0, 3000, 2120};
+        Video v[4]{};
+        LayerCaps caps[4] = {};
+        Plan p{};
+        const Geometry at[] = {{0, 0, 64, 64, 700, 900, 120, 120}, {0, 0, 64, 64, 1440, 0, 120, 120}, {0, 0, 10, 12, 2981, 2097, 19, 23},
+                               {0, 0, 320, 320, 2700, 1820, 300, 300}, {5, 7, 59, 57, 0, 0, 111, 107}};
+        for (const auto &c : at) {
+            g[1] = c;
+            assert(!allocate(act, g, v, caps, true, true, p));
+            assert(unscalePointer(g[1]) && !g[1].scaled() && g[1].sx == c.sx && g[1].sy == c.sy && g[1].dx == c.dx && g[1].dy == c.dy);
+            assert(g[1].sw && g[1].sh && g[1].sw <= c.sw && g[1].sh <= c.sh && g[1].dx + g[1].dw <= 3000u && g[1].dy + g[1].dh <= 2120u);
+            assert(allocate(act, g, v, caps, true, true, p));
+            for (unsigned i = 0; i < p.count; ++i) assert(isVig(p.items[i].pipe) == (p.items[i].layer == 0));
+        }
+        Geometry same = {0, 0, 64, 64, 10, 10, 64, 64}, window = {0, 0, 1000, 700, 10, 10, 1875, 1312};
+        assert(!unscalePointer(same) && !unscalePointer(window) && window.dw == 1875u);
     }
 
     std::puts("pad_dpu_rm: OK");

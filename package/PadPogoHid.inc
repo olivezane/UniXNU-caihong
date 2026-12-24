@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#include "PadCoverAddress.h"
 #include <IOKit/IOLocks.h>
 #include <sys/errno.h>
 #include "PadCoverProtocol.h"
@@ -498,6 +499,8 @@ extern "C" bool opd2404_pogo_consumer(IOService *service, uint16_t usage)
 extern "C" void opd2404_pogo_set_serial(IOService *service, const char *serial)
 {
     if (!service || !serial || !serial[0]) return;
+    const uint64_t key = strlen(serial) == 17 ? pad_cover::addressKey(serial) : 0;
+    if (key && &opd2404_cover_address) __atomic_store_n(&opd2404_cover_address, key, __ATOMIC_RELEASE);
     service->setProperty("SerialNumber", serial);
     if (auto *tp = static_cast<PadPogoKeyboard *>(service)->trackpadDevice())
         tp->setProperty("SerialNumber", serial);

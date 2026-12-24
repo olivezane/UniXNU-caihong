@@ -30,6 +30,8 @@ struct PadWbTarget {
     enum Phase { Begin, Prime, Read, Done } phase=Begin;
     uint8_t *data=nullptr;
     pad_dpu::wb::Frame frame{};
+    uint32_t *region=nullptr;   // an unscaled rectangle, see opd2404_dpu_capture_region
+    unsigned rx=0, ry=0, rw=0, rh=0;
     void prepare() {
         pad_dpu::wb::seed(data);
         flush_dcache64(reinterpret_cast<uintptr_t>(data),pad_dpu::wb::bytes,false);
@@ -37,6 +39,7 @@ struct PadWbTarget {
     void readback(bool whole) {
         flush_dcache64(reinterpret_cast<uintptr_t>(data),pad_dpu::wb::bytes,false);
         frame=pad_dpu::wb::readFrame(data,whole,pixels,w,h);
+        if (region && !pad_dpu::wb::readRegion(data,rx,ry,rw,rh,region)) frame.coverage=0;
     }
 };
 enum PadPanelOp : unsigned {
@@ -642,6 +645,14 @@ extern "C" int opd2404_dpu_capture(unsigned tap, uint16_t *pixels, unsigned w, u
     PadWbTarget target{pixels,w,h};
     return tap<6 ? padIssuePanelCommand(PadCapture,tap,&target) : -1;
 }
+#if defined(XNU_PAD_SCREEN_DIAG)
+extern "C" int opd2404_dpu_capture_region(const unsigned r[4], uint32_t *out) {
+    PadWbTarget target{nullptr,0,0};
+    target.region=out;
+    target.rx=r[0]; target.ry=r[1]; target.rw=r[2]; target.rh=r[3];
+    return padIssuePanelCommand(PadCapture,0,&target);
+}
+#endif
 extern "C" int opd2404_dpu_cold_reset_run(void) {
     return padIssuePanelCommand(PadColdReset, 0);
 }

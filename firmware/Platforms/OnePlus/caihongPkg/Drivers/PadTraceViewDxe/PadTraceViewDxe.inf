@@ -1,0 +1,29 @@
+[Defines]
+  INF_VERSION = 0x00010019
+  BASE_NAME = PadTraceViewDxe
+  FILE_GUID = 3C0B5C0E-6B0B-4E55-9D0A-2F7C1E8A4D13
+  MODULE_TYPE = DXE_DRIVER
+  VERSION_STRING = 0.1
+  ENTRY_POINT = PadTraceViewEntry
+[Sources]
+  PadTraceViewDxe.c
+  TraceText.h
+  Font.h
+[Packages]
+  MdePkg/MdePkg.dec
+  ArmPkg/ArmPkg.dec
+[LibraryClasses]
+  ArmSmcLib
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+[Guids]
+  gEfiEventReadyToBootGuid
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiGraphicsOutputProtocolGuid
+[Depex]
+  gEfiGraphicsOutputProtocolGuid

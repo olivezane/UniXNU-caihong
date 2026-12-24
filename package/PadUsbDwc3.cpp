@@ -137,6 +137,8 @@ bool powerRails() {
                 IOSleep(2);
                 const unsigned m = qcom_rpmh_finish(&layout, kOwnedTcs, writes, 16);
                 for (unsigned i = 0; i < m; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;
+                // qcom_rpmh_finish leaves this mask set; the video driver takes a slot with a mask for a busy one and gets no power.
+                rsc.va[(0xd00 + kOwnedTcs * layout.tcs_stride + layout.wait_for_cmpl) / 4] = 0;
                 barrier();
             };
             // OPD2404 stock FDT rails:

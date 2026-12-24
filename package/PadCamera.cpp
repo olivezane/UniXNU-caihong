@@ -1831,14 +1831,14 @@ static void debayerRaw10ToYuy2(const uint8_t *raw, uint32_t srcW, uint32_t srcH,
                 b2[k] = kGammaLut[clampU8((bVal * int32_t(bGain)) >> 8)];
             }
 
-            // BT.601 full-range RGB -> YUY2 (Y0 U Y1 V)
-            const int32_t y0 = (77 * r2[0] + 150 * g2[0] + 29 * b2[0]) >> 8;
-            const int32_t y1 = (77 * r2[1] + 150 * g2[1] + 29 * b2[1]) >> 8;
+            // BT.601 RGB -> YUY2 (Y0 U Y1 V). macOS reads 'yuvs' as video range (Y 16..235, UV 16..240).
+            const int32_t y0 = 16 + ((77 * r2[0] + 150 * g2[0] + 29 * b2[0]) * 220 >> 16);
+            const int32_t y1 = 16 + ((77 * r2[1] + 150 * g2[1] + 29 * b2[1]) * 220 >> 16);
             const int32_t rm = (r2[0] + r2[1]) >> 1;
             const int32_t gm = (g2[0] + g2[1]) >> 1;
             const int32_t bm = (b2[0] + b2[1]) >> 1;
-            const int32_t u  = ((-43 * rm - 85 * gm + 128 * bm) >> 8) + 128;
-            const int32_t v  = ((128 * rm - 107 * gm - 21 * bm) >> 8) + 128;
+            const int32_t u  = ((-43 * rm - 85 * gm + 128 * bm) * 225 >> 16) + 128;
+            const int32_t v  = ((128 * rm - 107 * gm - 21 * bm) * 225 >> 16) + 128;
 
             out[ox * 2u + 0u] = clampU8(y0);
             out[ox * 2u + 1u] = clampU8(u);

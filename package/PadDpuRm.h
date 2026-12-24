@@ -112,6 +112,15 @@ struct Plan {
     bool usesMr;
 };
 
+// Only the four VIGs scale. When the desktop needs them all, a small layer (the pointer) is shown at its own size instead of refusing the frame.
+inline bool unscalePointer(Geometry &g) {
+    constexpr uint32_t limit = 512u, width = lanes * slice, height = 2120u;
+    if (!g.scaled() || g.sw > limit || g.sh > limit || g.dx >= width || g.dy >= height) return false;
+    g.sw = g.dw = g.sw < width - g.dx ? g.sw : width - g.dx;
+    g.sh = g.dh = g.sh < height - g.dy ? g.sh : height - g.dy;
+    return true;
+}
+
 struct LayerCaps {
     bool mrEligible; // linear, unscaled, non-YUV, single-plane RGB, no FP16/UCSC, no flip
 };
@@ -145,7 +154,7 @@ inline bool allocate(const bool *active, const Geometry *geom, const Video *vide
         if (!g.sw || !g.sh || g.sx > 16384u || g.sw > 16384u - g.sx ||
             g.sy > 16384u || g.sh > 16384u - g.sy || !g.dw || !g.dh ||
             g.dx >= lanes * slice || g.dw > lanes * slice - g.dx || g.dy >= 2120u || g.dh > 2120u - g.dy ||
-            g.dw > g.sw * 4u || g.sw > g.dw * 4u || g.dh > g.sh * 4u || g.sh > g.dh * 4u)
+            g.dw > g.sw * maxUpscale(video[l]) || g.sw > g.dw * 4u || g.dh > g.sh * maxUpscale(video[l]) || g.sh > g.dh * 4u)
             return false;
         out.activeMask |= (1u << l);
         order[nOrd++] = l;

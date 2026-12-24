@@ -8,8 +8,8 @@
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MemoryMapHelperLib.h>
 
-// /dev/block/by-name/vendor_boot_a on this OPD2404, v4 header offset 24.
-#define PAD_VENDOR_RAMDISK_BYTES  18460170U
+// vendor_boot_b of OPD2404_17.0.0.101(CN01), v4 header offset 24.
+#define PAD_VENDOR_RAMDISK_BYTES  19290329U
 #define PACKED_HEADER_BYTES       24U
 #define PACKED_CHUNK_BYTES        SIZE_1MB
 #define PACKED_INDEX_BYTES        8U

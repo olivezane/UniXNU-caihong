@@ -210,8 +210,20 @@ bool padPlanRoute(PadSwapPlan &plan) const {
     pad_dpu::rm::LayerCaps caps[kPadLayers]{};
     padBuildRmCaps(active, geoms, video, nullptr, nullptr, nullptr, flips, caps);
     pad_dpu::rm::Plan rp{};
-    if (!pad_dpu::rm::allocate(active, geoms, video, caps, !opd2404_dpu_rm_dp_active(),
-                               padVig1OutXy == 750u, rp)) {
+    const auto route = [&] { return pad_dpu::rm::allocate(active, geoms, video, caps, !opd2404_dpu_rm_dp_active(), padVig1OutXy == 750u, rp); };
+    bool ok = route();
+    // With a desktop size other than the panel's the scaled desktop needs all four scaling pipes: the pointer is then shown unscaled.
+    for (unsigned l = kPadLayers - 1u; !ok && l; --l) {
+        if (!active[l] || video[l].enabled() || !pad_dpu::rm::unscalePointer(geoms[l])) continue;
+        padBuildRmCaps(active, geoms, video, nullptr, nullptr, nullptr, flips, caps);
+        ok = route();
+        if (!ok) continue;
+        for (unsigned k = l; k < kPadLayers; ++k) {
+            plan.layers[k].geom = geoms[k];
+            plan.layers[k].scaled = geoms[k].scaled();
+        }
+    }
+    if (!ok) {
         padDpuCount(padDpuPerf.noRoute);
         return false;
     }
@@ -399,6 +411,17 @@ static bool padDetachEnabled() {
     return enabled != 0;
 }
 
+// The last movie layer that was left out: count, reason, layer, format, crop and place; the planes come from padReadVideo().
+static void padNoteVideo(unsigned why, unsigned layer, uint32_t format, const PadScanGeom &g) {
+    __atomic_fetch_add(&opd2404_video_layer[0], 1ull, __ATOMIC_RELAXED);
+    opd2404_video_layer[1] = why | (layer << 8);
+    opd2404_video_layer[2] = format;
+    opd2404_video_layer[3] = (uint64_t(g.sx) << 32) | g.sy;
+    opd2404_video_layer[4] = (uint64_t(g.sw) << 32) | g.sh;
+    opd2404_video_layer[5] = (uint64_t(g.dx) << 32) | g.dy;
+    opd2404_video_layer[6] = (uint64_t(g.dw) << 32) | g.dh;
+}
+
 bool padExtractSwap(const OriginalLegacySwapRequest *request, uint32_t dispW, uint32_t dispH,
                            const bool prevActive[kPadLayers], const bool prevScaled[kPadLayers],
                            PadSwapPlan *outPlan, unsigned *outReason) {
@@ -457,9 +480,21 @@ bool padExtractSwap(const OriginalLegacySwapRequest *request, uint32_t dispW, ui
             if (outReason) *outReason = 2;
             return false;
         }
+        // A movie layer that cannot be shown is left out: WindowServer resends a refused frame forever and the whole screen stops.
+        const uint32_t fmt = native_legacy_surface_format(surf);
+        const bool movie = pad_dpu::videoFormat(fmt);
+        const auto leaveOut = [&](unsigned why) {
+            plan.layers[l].active = plan.layers[l].scaled = false;
+            plan.layers[l].surface = nullptr;
+            plan.layers[l].flip = 0;
+            plan.layers[l].video = {};
+            padNoteVideo(why, l, fmt, plan.layers[l].geom);
+        };
         const uint32_t layerFlags = word(0x268u + l * 4u);
         uint8_t decodedFlip = 0u;
-        if (!pad_dpu::decodeIomfbTransform(layerFlags, decodedFlip)) {
+        const bool transformOk = pad_dpu::decodeIomfbTransform(layerFlags, decodedFlip);
+        if (movie && !transformOk) { leaveOut(1); continue; }
+        if (!transformOk) {
             if (outReason) *outReason = 3;
             return false;
         }
@@ -467,8 +502,12 @@ bool padExtractSwap(const OriginalLegacySwapRequest *request, uint32_t dispW, ui
         memcpy(srect, bytes + kRequestRect0 + l * 16u, sizeof(srect));
         memcpy(drect, bytes + kRequestRect1 + l * 16u, sizeof(drect));
         const PadScanGeom g{srect[0], srect[1], srect[2], srect[3], drect[0], drect[1], drect[2], drect[3]};
+        plan.layers[l].geom = g;
         const bool isFull = (g.sx == 0 && g.sy == 0 && g.sw == dispW && g.sh == dispH &&
                              g.dx == 0 && g.dy == 0 && g.dw == dispW && g.dh == dispH);
+        if (movie && (!detach || !g.sw || !g.sh || !g.dw || !g.dh || g.dx > dispW || g.dw > dispW - g.dx || g.dy > dispH ||
+                      g.dh > dispH - g.dy || g.sx > 16384u || g.sy > 16384u || g.sw > 16384u - g.sx || g.sh > 16384u - g.sy ||
+                      g.dw > g.sw * 8u || g.sw > g.dw * 4u || g.dh > g.sh * 8u || g.sh > g.dh * 4u)) { leaveOut(2); continue; }
         if (!isFull) {
             if (!detach || !g.sw || !g.sh || !g.dw || !g.dh) {
                 if (outReason) *outReason = 3;
@@ -479,7 +518,7 @@ bool padExtractSwap(const OriginalLegacySwapRequest *request, uint32_t dispW, ui
                 return false;
             }
             if (g.sx > 16384u || g.sy > 16384u || g.sw > 16384u - g.sx || g.sh > 16384u - g.sy ||
-                g.dw > g.sw * 4u || g.sw > g.dw * 4u || g.dh > g.sh * 4u || g.sh > g.dh * 4u) {
+                (!movie && (g.dw > g.sw * 4u || g.dh > g.sh * 4u)) || g.sw > g.dw * 4u || g.sh > g.dh * 4u) {
                 if (outReason) *outReason = 3;
                 return false;
             }
@@ -489,21 +528,31 @@ bool padExtractSwap(const OriginalLegacySwapRequest *request, uint32_t dispW, ui
         plan.layers[l].geom = g;
         plan.layers[l].scaled = padGeomScaled(g);
         plan.layers[l].flip = decodedFlip;
-        const uint32_t fmt = native_legacy_surface_format(surf);
-        const bool isVideo = pad_dpu::videoFormat(fmt);
+        if (movie) {
+            if (!padReadVideo(surf, fmt, plan.layers[l].geom, plan.layers[l].video)) { leaveOut(4); continue; }
+            plan.layers[l].scaled = padGeomScaled(plan.layers[l].geom);
+        }
         // SM8650 DPU 10.0 hardware guard: combining QSEED3/SW_PIX_EXT (scaled RGB or YUV)
         // with SSPP FLIP_LR/FLIP_UD + UBWC can wedge CTL0_FLUSH (verified on v516 SCALED_HFLIP).
         // Keep unscaled H/V/180 hardware flip active and let WindowServer composite scaled+flip.
-        if ((plan.layers[l].scaled || isVideo) && plan.layers[l].flip) {
+        if (movie && plan.layers[l].flip) { leaveOut(3); continue; }
+        if (plan.layers[l].scaled && plan.layers[l].flip) {
             if (outReason) *outReason = 3;
             return false;
         }
-        if (isVideo && (!detach || !padReadVideo(surf, fmt, g, plan.layers[l].video))) {
-            if (outReason) *outReason = 4;
-            return false;
-        }
     }
-    if (!padPlanRoute(plan) || (plan.blank && !(updated & known))) {
+    bool routed = padPlanRoute(plan);
+    for (unsigned l = kPadLayers; !routed && l-- > 0;) {
+        if (!plan.layers[l].active || !plan.layers[l].video.enabled()) continue;
+        padNoteVideo(6, l, 0, plan.layers[l].geom);
+        plan.layers[l].active = plan.layers[l].scaled = false;
+        plan.layers[l].updated = true;   // also when only another layer changed: the movie on screen goes away
+        plan.layers[l].surface = nullptr;
+        plan.layers[l].video = {};
+        plan.layers[l].flip = 0;
+        routed = padPlanRoute(plan);
+    }
+    if (!routed || (plan.blank && !(updated & known))) {
         if (outReason) *outReason = 3;
         return false;
     }
@@ -1487,6 +1536,8 @@ bool padQualify() {
 static constexpr unsigned padHTotal = 738, padSlowLines = 4712, padFastLines = 2356;
 
 void padSetPeriods(volatile uint32_t *host[2], unsigned lines) {
+    // Both halves inside one frame, as padApplyPeriods (PadDpuPanel.inc) does it.
+    const boolean_t interrupts = padAwaitMidFrame(padRead(0x3600c) / padHTotal);
     for (unsigned i = 0; i < 2; ++i) {
         host[i][0x1e8 / 4] = 1;  // Double-buffer the host timing.
         __asm__ volatile("dsb sy" ::: "memory");
@@ -1500,6 +1551,7 @@ void padSetPeriods(volatile uint32_t *host[2], unsigned lines) {
     __asm__ volatile("dsb sy" ::: "memory");
     padWrite(0x16018, 1u << 31);
     __asm__ volatile("dsb sy" ::: "memory");
+    (void)ml_set_interrupts_enabled(interrupts);
 }
 
 void padSelectRefresh() {
@@ -1644,7 +1696,9 @@ void padAutoHzObserveSwap(uint64_t nowAbs) {
     }
     if (videoTarget && !recentInput) {
         if (curHz != videoTarget) (void)padSwitchPanelHzAsync(videoTarget, 3u);
-    } else if (curHz < maxHz) {
+    } else if (curHz < maxHz && (recentInput || padAutoDtCount >= 3u)) {
+        // A lone redraw with nobody at the tablet (a blinking caret, the clock) stays at the low rate: raising it for each one switched the
+        // panel twice a second. Three short intervals in a row are movement.
         (void)padSwitchPanelHzAsync(maxHz, 1u);
     }
     if (padAutoHzTimer) {
@@ -3323,7 +3377,18 @@ bool padTryMultiLayerSwap(const OriginalLegacySwapRequest *request, const PadSwa
     uint64_t cleanUsTotal = 0;
     bool ok = true;
     uint32_t failCode = 0;
-    for (unsigned l = 0; l < kPadLayers && ok; ++l) {
+    // A failure ends the frame, or only costs the movie when the movie is what failed (see leaveOut in padExtractSwap).
+    const auto withoutMovie = [&](unsigned l) {
+        if (!video[l].enabled() || !plan.layers[l].updated) return false;
+        padNoteVideo(16u + (failCode & 255u), l, fmts[l], plan.layers[l].geom);
+        active[l] = false;
+        slots[l] = -1;
+        video[l] = {};
+        ok = true;
+        failCode = 0;
+        return true;
+    };
+    for (unsigned l = 0; (ok || withoutMovie(l - 1u)) && l < kPadLayers; ++l) {
         if (!active[l]) continue;
         if (!plan.layers[l].updated) {
             const int prevSlot = (l == 0) ? shownSlot : l == 1 ? padShownSlot1 : padExtraShown[l-2];
@@ -3353,7 +3418,7 @@ bool padTryMultiLayerSwap(const OriginalLegacySwapRequest *request, const PadSwa
         if (g.sx > UINT32_MAX - g.sw || g.sy > UINT32_MAX - g.sh) {
             failCode = 4u | (l << 8);
             ok = false;
-            break;
+            continue;
         }
         const uint32_t reqW = g.sx + g.sw, reqH = g.sy + g.sh;
         const uint32_t lFmt = native_legacy_surface_format(surf);
@@ -3368,11 +3433,11 @@ bool padTryMultiLayerSwap(const OriginalLegacySwapRequest *request, const PadSwa
               !native_legacy_surface_bounds(reqW, reqH, st, alloc, mem->getLength()))) {
             failCode = 4u | (l << 8);
             ok = false;
-            break;
+            continue;
         }
         noteSurface(surf, mem);
         const int slot = directSlot(surf, mem);
-        if (slot < 0) { failCode = 5u | (l << 8); ok = false; break; }
+        if (slot < 0) { failCode = 5u | (l << 8); ok = false; continue; }
         if (g.scaled()) {
             padDpuPerf.scaledFormat=native_legacy_surface_format(surf);
             padDpuPerf.scaledWidth=g.sw;
@@ -3383,14 +3448,14 @@ bool padTryMultiLayerSwap(const OriginalLegacySwapRequest *request, const PadSwa
         if (padSlotUbwc[slot].active && (v.enabled() || !padQuerySlotUbwc(slot, unsigned(st), g).active)) {
             failCode = 8u | (l << 8);
             ok = false;
-            break;
+            continue;
         }
         IOMemoryMap *view = padMapSource(mem, true);
         if (!view || !view->getVirtualAddress() || view->getLength() < alloc) {
             OSSafeReleaseNULL(view);
             failCode = 6u | (l << 8);
             ok = false;
-            break;
+            continue;
         }
         const uint64_t began = nowUs();
         const unsigned cleanLen = v.enabled() ? v.bytes : padDirectCleanBytes(directSlots[slot].physical, view->getLength(), static_cast<unsigned>(st * reqH));
@@ -3415,8 +3480,23 @@ bool padTryMultiLayerSwap(const OriginalLegacySwapRequest *request, const PadSwa
     pad_dpu::rm::LayerCaps rmCaps[kPadLayers]{};
     padBuildRmCaps(active, geoms, video, candUbwc, fmts, trs, flips, rmCaps);
     pad_dpu::rm::Plan route{};
-    if (ok && !pad_dpu::rm::allocate(active, geoms, video, rmCaps, !opd2404_dpu_rm_dp_active(),
-                                     padVig1OutXy == 750u, route)) ok = false;
+    const auto allocate = [&] {
+        return pad_dpu::rm::allocate(active, geoms, video, rmCaps, !opd2404_dpu_rm_dp_active(), padVig1OutXy == 750u, route);
+    };
+    if (ok) {
+        ok = allocate();
+        for (unsigned l = kPadLayers; !ok && l-- > 0;) {
+            if (!active[l] || !video[l].enabled()) continue;
+            padNoteVideo(7, l, 0, geoms[l]);
+            active[l] = false;
+            slots[l] = -1;
+            video[l] = {};
+            candUbwc[l] = {};
+            OSSafeReleaseNULL(views[l]);
+            padBuildRmCaps(active, geoms, video, candUbwc, fmts, trs, flips, rmCaps);
+            ok = allocate();
+        }
+    }
     if (ok && !route.activeMask) {
         for (auto &view : views) OSSafeReleaseNULL(view);
         padDraw(nullptr, 0, 0, false);

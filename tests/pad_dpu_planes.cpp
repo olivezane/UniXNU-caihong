@@ -105,5 +105,37 @@ int main() {
             g[0].sy = 0;
         }
     }
+    {
+        // Crops and descriptions as movies in a page have them.
+        const uint32_t f=0x34323076u;
+        const auto fit=[&](Geometry g,Plane a,Plane b,uint64_t n,bool good,Geometry want) {
+            Plane p[2]={a,b}; Video v{};
+            assert(!validateVideo(f,g,p,n,709,v));
+            fitVideo(f,g,p,n);
+            assert(validateVideo(f,g,p,n,709,v)==good);
+            if(good) { assert(g==want); assert(uint64_t(g.sx)+g.sw<=p[0].width && uint64_t(g.sy)+g.sh<=p[0].height); }
+        };
+        const Plane y{0,1920,1920,1080,1,1920*1080}, c{1920*1080,1920,960,540,2,1920*540};
+        const uint64_t n=1920*1080*3/2;
+        fit({3,5,801,451,0,0,801,451},y,c,n,true,{2,4,802,452,0,0,801,451});
+        fit({0,0,1919,1079,0,0,1919,1079},y,c,n,true,{0,0,1920,1080,0,0,1919,1079});
+        fit({1918,1078,1,1,0,0,2,2},y,c,n,true,{1918,1078,2,2,0,0,2,2});
+        fit({0,0,1920,1080,0,0,1920,1080},{0,1920,1920,1080,0,0},{1920*1080,1920,960,540,0,0},n,true,{0,0,1920,1080,0,0,1920,1080});
+        // 853x479: the odd last column and line have no chroma pair when the producer rounded down.
+        const Plane oy{0,896,853,479,1,896*480}, oc{896*480,896,426,239,2,896*240};
+        fit({0,0,853,479,0,0,853,479},oy,oc,896*720,true,{0,0,852,478,0,0,853,479});
+        // The surface Safari showed on the tablet on 2026-12-24, whole, scrolled and cut at the side.
+        const Plane sy{59712,832,640,360,1,419392}, sc{449600,832,320,180,2,209728};
+        fit({0,0,640,360,112,606,1724,970},sy,sc,638976,true,{0,0,640,360,112,606,1724,970});
+        fit({0,202,640,158,112,270,1724,424},sy,sc,638976,true,{0,202,640,158,112,270,1724,424});
+        fit({76,0,564,360,0,606,1520,970},sy,sc,638976,true,{76,0,564,360,0,606,1520,970});
+        fit({0,0,640,360,0,0,640,360},sy,sc,449600+179*832+639,false,{});   // the last chroma line is cut
+        fit({0,0,640,360,0,0,640,360},sy,{59712+359*832+576,832,320,180,2,209728},638976,false,{});   // chroma inside the last luma line
+        // Still refused: outside the planes, and memory that is not there.
+        fit({0,0,1930,1080,0,0,1930,1080},y,c,n,false,{});
+        fit({0,2000,100,100,0,0,100,100},y,c,n,false,{});
+        fit({UINT_MAX-1,0,4,4,0,0,4,4},y,c,n,false,{});
+        fit({0,0,1920,1080,0,0,1920,1080},{0,1920,1920,1080,0,0},{1920*1080,1920,960,540,0,0},n-64,false,{});
+    }
     puts("OPD2404 slice routing and NV12/P010 bounds OK");
 }

@@ -13,7 +13,7 @@ extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint3
 extern "C" int armcpu_spi_mask(uint32_t, bool);
 extern "C" IOLock *padPlatformLock(PadPlatformResource resource)
 {
-    static IOLock *locks[2];
+    static IOLock *locks[3];
     IOLock *&lock = locks[static_cast<unsigned>(resource)];
     IOLock *expected = __atomic_load_n(&lock, __ATOMIC_ACQUIRE);
     if (expected) return expected;
