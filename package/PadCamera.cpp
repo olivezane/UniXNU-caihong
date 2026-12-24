@@ -20,6 +20,7 @@
 #include "PadPlatformLock.h"
 #include "PadCamera.h"
 #include "PadCameraTables.h"
+#include "PadCameraPicture.h"
 
 namespace {
 
@@ -350,6 +351,8 @@ struct CameraState {
     uint32_t ispGain = 256;          // 8.8 fixed-point post-debayer digital boost (256=1.0x..768=3.0x)
     uint32_t awbRGain = 320;         // 8.8 fixed point (1.25x initial R)
     uint32_t awbBGain = 360;         // 8.8 fixed point (1.41x initial B)
+    uint32_t streamFrameLines = 0;      // frame length at 30 frames a second, 0 when it could not be read
+    uint32_t streamFrameLinesSet = 0;   // the one in use
     uint32_t streamMeanR = 0;
     uint32_t streamMeanG = 0;
     uint32_t streamMeanB = 0;
@@ -1727,14 +1730,12 @@ static const uint8_t kGammaLut[256] = {
     246, 247, 247, 248, 248, 249, 249, 250, 250, 251, 251, 252, 252, 253, 253, 255
 };
 
-static inline uint8_t clampU8(int32_t v)
+static void readFrameLines(unsigned master, uint8_t sid7)
 {
-    return v < 0 ? 0u : (v > 255 ? 255u : uint8_t(v));
-}
-
-static inline uint8_t raw10Msb(const uint8_t *row, uint32_t x)
-{
-    return row[(x >> 2) * 5u + (x & 3u)];
+    uint8_t high = 0, low = 0;
+    if (cciRead16(master, sid7, 0x320eu, &high, 1, nullptr) != 0 || cciRead16(master, sid7, 0x320fu, &low, 1, nullptr) != 0) return;
+    const uint32_t lines = uint32_t(high) << 8 | low;
+    if (lines >= 2440u && lines <= 4000u) gCam.streamFrameLines = gCam.streamFrameLinesSet = lines;
 }
 
 static void applySmartSensAe(bool rear, unsigned master, uint8_t sid7, uint32_t expLines, uint32_t gainX64)
@@ -1748,6 +1749,17 @@ static void applySmartSensAe(bool rear, unsigned master, uint8_t sid7, uint32_t 
     //   Gain (gainX1024 = gainX64 * 16, table: 1x=0x00, 2x=0x08, 4x=0x09, 8x=0x0b, 16x=0x0f):
     //     SC1320CS Rear : coarse -> 0x3e09, fine (0x80..0xff) -> 0x3e07
     //     SC820CS  Front: coarse -> 0x3e08, fine (0x80..0xff) -> 0x3e07
+    // The frame has to be longer than the exposure. The normal length (30 frames a second) was read when the stream started.
+    if (gCam.streamFrameLines) {
+        const uint32_t lines = expLines + 20u > gCam.streamFrameLines ? expLines + 20u : gCam.streamFrameLines;
+        if (lines != gCam.streamFrameLinesSet) {
+            (void)cciWrite16(master, sid7, 0x320eu, uint8_t(lines >> 8));
+            (void)cciWrite16(master, sid7, 0x320fu, uint8_t(lines));
+            gCam.streamFrameLinesSet = lines;
+        }
+    } else if (expLines > (rear ? 3100u : 2420u)) {
+        expLines = rear ? 3100u : 2420u;
+    }
     (void)cciWrite16(master, sid7, 0x3e00u, uint8_t((expLines >> 11) & 0xffu));
     (void)cciWrite16(master, sid7, 0x3e01u, uint8_t((expLines >> 3) & 0xffu));
     (void)cciWrite16(master, sid7, 0x3e02u, uint8_t((expLines << 5) & 0xe0u));
@@ -1768,137 +1780,29 @@ static void applySmartSensAe(bool rear, unsigned master, uint8_t sid7, uint32_t 
     (void)cciWrite16(master, sid7, 0x3e07u, uint8_t(fine));
 }
 
+static pad_camera::Tables gPicture;
+
 static void debayerRaw10ToYuy2(const uint8_t *raw, uint32_t srcW, uint32_t srcH, uint32_t stride,
                                bool mirrorX, uint8_t *dstYuy2)
 {
-    // Center-crop to 16:9 if source is 4:3 (e.g. Front 1632x1224 -> crop 1632x918)
-    uint32_t cropH = (srcW * 9u) / 16u;
-    if (cropH > srcH) cropH = srcH;
-    cropH &= ~1u;
-    const uint32_t yOff = ((srcH - cropH) / 2u) & ~1u;
-    const uint32_t rGain = (gCam.awbRGain * gCam.ispGain) >> 8;
-    const uint32_t gGain = gCam.ispGain;
-    const uint32_t bGain = (gCam.awbBGain * gCam.ispGain) >> 8;
-
-    uint64_t sumR = 0, sumG = 0, sumB = 0;
-    uint32_t statN = 0;
-    uint32_t yMin = 255u, yMax = 0u;
-    // Central 50% ROI gradient sharpness metric for Rear CDAF autofocus
-    const bool measureSharp = (gCam.streamCamIdx == kOpdCamRear);
-    uint64_t sharpSum = 0;
-    uint32_t sharpN = 0;
-
-    for (uint32_t oy = 0; oy < kOpdCamOutHeight; ++oy) {
-        const uint32_t sy = (yOff + (oy * cropH) / kOpdCamOutHeight) & ~1u;
-        const uint8_t *row0 = raw + size_t(sy) * stride;
-        const uint8_t *row1 = row0 + stride;
-        uint8_t *out = dstYuy2 + size_t(oy) * kOpdCamOutWidth * 2u;
-        const bool sampleRow = ((oy & 15u) == 0u);
-        const bool sharpRow = measureSharp && (oy >= 180u && oy < 540u) && ((oy & 3u) == 0u);
-        int32_t prevG = -1;
-
-        for (uint32_t ox = 0; ox < kOpdCamOutWidth; ox += 2u) {
-            int32_t r2[2], g2[2], b2[2];
-            for (uint32_t k = 0; k < 2u; ++k) {
-                const uint32_t dx = mirrorX ? (kOpdCamOutWidth - 1u - (ox + k)) : (ox + k);
-                const uint32_t sx = ((dx * srcW) / kOpdCamOutWidth) & ~1u;
-                // BGGR Bayer 2x2 quad: (0,0)=B, (1,0)=Gb, (0,1)=Gr, (1,1)=R
-                int32_t bVal = int32_t(raw10Msb(row0, sx)) - 16;
-                int32_t gVal = (int32_t(raw10Msb(row0, sx + 1u)) + int32_t(raw10Msb(row1, sx)) - 32) >> 1;
-                int32_t rVal = int32_t(raw10Msb(row1, sx + 1u)) - 16;
-                if (bVal < 0) bVal = 0;
-                if (gVal < 0) gVal = 0;
-                if (rVal < 0) rVal = 0;
-
-                if (sampleRow && k == 0 && ((ox & 31u) == 0u)) {
-                    sumR += uint32_t(rVal);
-                    sumG += uint32_t(gVal);
-                    sumB += uint32_t(bVal);
-                    ++statN;
-                }
-                if (sharpRow && k == 0 && ox >= 320u && ox < 960u && ((ox & 3u) == 0u)) {
-                    if (prevG >= 0) {
-                        int32_t dg = gVal - prevG;
-                        if (dg < 0) dg = -dg;
-                        sharpSum += uint32_t(dg * dg);
-                        ++sharpN;
-                    }
-                    prevG = gVal;
-                }
-
-                r2[k] = kGammaLut[clampU8((rVal * int32_t(rGain)) >> 8)];
-                g2[k] = kGammaLut[clampU8((gVal * int32_t(gGain)) >> 8)];
-                b2[k] = kGammaLut[clampU8((bVal * int32_t(bGain)) >> 8)];
-            }
-
-            // BT.601 RGB -> YUY2 (Y0 U Y1 V). macOS reads 'yuvs' as video range (Y 16..235, UV 16..240).
-            const int32_t y0 = 16 + ((77 * r2[0] + 150 * g2[0] + 29 * b2[0]) * 220 >> 16);
-            const int32_t y1 = 16 + ((77 * r2[1] + 150 * g2[1] + 29 * b2[1]) * 220 >> 16);
-            const int32_t rm = (r2[0] + r2[1]) >> 1;
-            const int32_t gm = (g2[0] + g2[1]) >> 1;
-            const int32_t bm = (b2[0] + b2[1]) >> 1;
-            const int32_t u  = ((-43 * rm - 85 * gm + 128 * bm) * 225 >> 16) + 128;
-            const int32_t v  = ((128 * rm - 107 * gm - 21 * bm) * 225 >> 16) + 128;
-
-            out[ox * 2u + 0u] = clampU8(y0);
-            out[ox * 2u + 1u] = clampU8(u);
-            out[ox * 2u + 2u] = clampU8(y1);
-            out[ox * 2u + 3u] = clampU8(v);
-            if (sampleRow && ((ox & 31u) == 0u)) {
-                const uint32_t cy = clampU8(y0);
-                if (cy < yMin) yMin = cy;
-                if (cy > yMax) yMax = cy;
-            }
-        }
-    }
-
-    // Smooth Grey-World AWB + Auto-Exposure + Low-Light ISP Gain update
-    if (statN > 32u) {
-        const uint32_t mR = uint32_t(sumR / statN);
-        const uint32_t mG = uint32_t(sumG / statN);
-        const uint32_t mB = uint32_t(sumB / statN);
-        gCam.streamMeanR = mR;
-        gCam.streamMeanG = mG;
-        gCam.streamMeanB = mB;
-        gCam.streamYMin = yMin;
-        gCam.streamYMax = yMax;
-        if (mR > 2u && mG > 2u && mB > 2u) {
-            uint32_t tgtR = (mG * 256u) / mR;
-            uint32_t tgtB = (mG * 256u) / mB;
-            if (tgtR < 192u) tgtR = 192u; else if (tgtR > 580u) tgtR = 580u;
-            if (tgtB < 192u) tgtB = 192u; else if (tgtB > 620u) tgtB = 620u;
-            gCam.awbRGain = (gCam.awbRGain * 3u + tgtR) >> 2;
-            gCam.awbBGain = (gCam.awbBGain * 3u + tgtB) >> 2;
-        }
-        // Target post-ISP linear green ~50 (maps to ~138 mid-grey after gamma 2.2)
-        const uint32_t effG = (mG * gCam.ispGain) >> 8;
-        const uint32_t maxExp = (gCam.streamCamIdx == kOpdCamRear) ? 3100u : 2420u;
-        if (effG < 34u) {
-            if (gCam.streamExpLines < maxExp)
-                gCam.streamExpLines = (gCam.streamExpLines * 5u) / 4u + 32u;
-            else if (gCam.streamGainCode < 1024u)
-                gCam.streamGainCode = (gCam.streamGainCode * 5u) / 4u + 16u;
-            else if (gCam.ispGain < 768u)
-                gCam.ispGain = (gCam.ispGain * 9u) / 8u + 8u;
-        } else if (effG > 72u) {
-            if (gCam.ispGain > 256u)
-                gCam.ispGain = (gCam.ispGain * 7u) / 8u;
-            else if (gCam.streamGainCode > 64u)
-                gCam.streamGainCode = (gCam.streamGainCode * 4u) / 5u;
-            else if (gCam.streamExpLines > 32u)
-                gCam.streamExpLines = (gCam.streamExpLines * 4u) / 5u;
-            if (gCam.ispGain < 256u) gCam.ispGain = 256u;
-            if (gCam.streamGainCode < 64u) gCam.streamGainCode = 64u;
-            if (gCam.streamExpLines < 24u) gCam.streamExpLines = 24u;
-        }
-        if (gCam.streamExpLines > maxExp) gCam.streamExpLines = maxExp;
-        if (gCam.streamGainCode > 1024u) gCam.streamGainCode = 1024u;
-        if (gCam.ispGain > 768u) gCam.ispGain = 768u;
-    }
-    if (measureSharp && sharpN > 64u) {
-        // Normalize gradient energy by pixel count (scaled x16 for resolution)
-        const uint32_t normSharp = uint32_t((sharpSum * 16ULL) / sharpN);
-        __atomic_store_n(&gCam.afCdafCurSharp, normSharp, __ATOMIC_RELEASE);
+    const bool rear = (gCam.streamCamIdx == kOpdCamRear);
+    pad_camera::Settings set = { gCam.streamExpLines, gCam.streamGainCode, gCam.ispGain, gCam.awbRGain, gCam.awbBGain };
+    pad_camera::Measured seen{};
+    pad_camera::prepare(gPicture, kGammaLut, srcW, mirrorX);
+    pad_camera::convert(gPicture, raw, srcW, srcH, stride, set, set.gain >= 256u, rear, dstYuy2, seen);
+    gCam.streamMeanR = seen.red;
+    gCam.streamMeanG = seen.green;
+    gCam.streamMeanB = seen.blue;
+    gCam.streamYMin = seen.lumaMin;
+    gCam.streamYMax = seen.lumaMax;
+    pad_camera::adjust(set, seen, rear ? 3100u : 2420u, rear);
+    gCam.streamExpLines = set.exposure;
+    gCam.streamGainCode = set.gain;
+    gCam.ispGain = set.digital;
+    gCam.awbRGain = set.red;
+    gCam.awbBGain = set.blue;
+    if (rear) {
+        __atomic_store_n(&gCam.afCdafCurSharp, seen.sharpness, __ATOMIC_RELEASE);
         __atomic_add_fetch(&gCam.afCdafLastSeq, 1u, __ATOMIC_RELEASE);
     }
 }
@@ -2145,8 +2049,9 @@ extern "C" int opd2404_camera_stream_open(uint32_t camIdx)
     gCam.streamExpLines = rear ? 2400u : 2000u;
     gCam.streamGainCode = 256u;
     gCam.ispGain = 256u;
-    gCam.awbRGain = 320u;
-    gCam.awbBGain = 360u;
+    gCam.awbRGain = rear ? pad_camera::kRearRed : pad_camera::kFrontRed;
+    gCam.awbBGain = rear ? pad_camera::kRearBlue : pad_camera::kFrontBlue;
+    gCam.streamFrameLines = gCam.streamFrameLinesSet = 0;
 
     for (unsigned s = 0; s < 2; ++s) {
         memset(gCam.dmaVa[s], 0x10, gCam.streamFrameBytes);
@@ -2220,11 +2125,13 @@ extern "C" int opd2404_camera_stream_open(uint32_t camIdx)
         }
         (void)cciWriteTable(master, sid7, kSc1320csInit, sizeof(kSc1320csInit) / sizeof(kSc1320csInit[0]));
         (void)cciWriteTable(master, sid7, kSc1320csMode1920x1080, sizeof(kSc1320csMode1920x1080) / sizeof(kSc1320csMode1920x1080[0]));
+        readFrameLines(master, sid7);
         applySmartSensAe(true, master, sid7, gCam.streamExpLines, gCam.streamGainCode);
         (void)cciWriteTable(master, sid7, kSc1320csStreamOn, sizeof(kSc1320csStreamOn) / sizeof(kSc1320csStreamOn[0]));
     } else {
         (void)cciWriteTable(master, sid7, kSc820csInit, sizeof(kSc820csInit) / sizeof(kSc820csInit[0]));
         (void)cciWriteTable(master, sid7, kSc820csMode3264x2448, sizeof(kSc820csMode3264x2448) / sizeof(kSc820csMode3264x2448[0]));
+        readFrameLines(master, sid7);
         applySmartSensAe(false, master, sid7, gCam.streamExpLines, gCam.streamGainCode);
         (void)cciWriteTable(master, sid7, kSc820csStreamOn, sizeof(kSc820csStreamOn) / sizeof(kSc820csStreamOn[0]));
     }
@@ -2405,7 +2312,7 @@ extern "C" size_t opd2404_camera_report(char *dst, size_t cap)
         "af_gt9772=(present=%u rc=%d sid=0x%02x id=0x%02x ctl=0x%02x pos=%u rb=%u irq=0x%x) "
         "cdaf=(auto=%u st=%u best=%u sharp=%u/%u sweeps=%u) "
         "torch=(present=%u apid=0x%x id=0x%02x/%02x pct=%u en=0x%02x st=0x%02x/%02x)\n"
-        "stream: active=%u cam=%u seq=%u ok=%u exp=%u gain=0x%x awb=(%u,%u) rgb=(%u,%u,%u) y=(%u..%u)\n"
+        "stream: active=%u cam=%u seq=%u ok=%u exp=%u frame=%u/%u gain=0x%x isp=%u awb=(%u,%u) rgb=(%u,%u,%u) y=(%u..%u)\n"
         "capture: rc=%d sens=%u %ux%u/%u pa=0x%llx wr_fail=%u sof=%u eof=%u bd=%u pkts=%u "
         "irq=(rx=0x%x rdi=0x%x bus=0x%x top=0x%x) meas=(0x%x,0x%x) "
         "vfe=(addr=0x%x rb=0x%x/0x%x ovf=0x%x vio=0x%x dbg=0x%x/0x%x/0x%x) "
@@ -2424,7 +2331,7 @@ extern "C" size_t opd2404_camera_report(char *dst, size_t cap)
         unsigned(gCam.torchPresent), gCam.torchApid >= 0 ? unsigned(gCam.torchApid) : 0u,
         gCam.torchType, gCam.torchSubtype, gCam.torchPct, gCam.torchChanEn, gCam.torchSt1, gCam.torchSt2,
         unsigned(gCam.streamActive), gCam.streamCamIdx, gCam.streamSeq, gCam.streamFramesOk,
-        gCam.streamExpLines, gCam.streamGainCode, gCam.awbRGain, gCam.awbBGain,
+        gCam.streamExpLines, gCam.streamFrameLinesSet, gCam.streamFrameLines, gCam.streamGainCode, gCam.ispGain, gCam.awbRGain, gCam.awbBGain,
         gCam.streamMeanR, gCam.streamMeanG, gCam.streamMeanB, gCam.streamYMin, gCam.streamYMax,
         c.rc, c.sensor, c.width, c.height, c.stride, (unsigned long long)c.dmaPa,
         c.writeFails, c.sofCnt, c.eofCnt, c.bufDoneCnt, c.pktsRcvd,

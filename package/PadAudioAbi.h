@@ -43,6 +43,8 @@ enum {
  *   at [H - 1440 .. H - 960), strictly disjoint from CoreAudio writes at [H + 192 .. H + 1216+). */
 #define PAD_AUDIO_ZTS_PERIOD_FRAMES    4096u
 #define PAD_AUDIO_SAFETY_OFFSET_FRAMES 192u
+/* The microphone comes in blocks of 480 frames, after the DSP's own delay. Reads after 192 frames found up to 705 frames missing (measured on this tablet), heard as gaps. */
+#define PAD_AUDIO_IN_SAFETY_OFFSET_FRAMES 1440u
 #define PAD_AUDIO_OUT_READ_LAG_INIT    1440u
 #define PAD_AUDIO_OUT_READ_LAG_STEADY  1440u
 #define PAD_AUDIO_OUT_LATENCY_FRAMES   (PAD_AUDIO_OUT_READ_LAG_STEADY + 4u * SHENG_AUDIO_PERIOD_FRAMES)

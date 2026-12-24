@@ -65,9 +65,10 @@ python3 scripts/build_pad_wifi_addon.py --firmware ../inputs/firmware/wifi --met
 # default together with the GPU; leaving it out makes room on the command line.
 # Without --dpu-scanout 2 the display refuses every frame of more than one layer (desktop plus pointer) and WindowServer hangs. The
 # three display options belong together; the owner's old port ran with the same values on this tablet.
+# --pogo-keyboard: without it the driver of the official magnetic keyboard never starts.
 python3 scripts/build_pad_storage_payload.py --direct-ufs --edge-scheduler --cpu-count 8 --graphics-console-trace \
     --stay-in-macos --panic-screen \
-    --dpu-scanout 2 --dpu-vblank --panel-120hz --touch-transport \
+    --dpu-scanout 2 --dpu-vblank --panel-120hz --touch-transport --pogo-keyboard \
     --a750-graphics --gpu-stock-dvfs --a750-metal-runtime out/first-boot/wireless/build.json --wifi-pcie 4 --kernel-arg apfs-boot-shim=1 \
     --kernel-arg opd2404-pencil=0 --kernel-arg deep-sleep=0 \
     --kernel-arg acm_fastsim=1 --kernel-arg offline-key-events=1 --kernel-arg aks=1 --kernel-arg aks-sls=3 \

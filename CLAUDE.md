@@ -67,7 +67,6 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
 - `scripts/*.py`: his serial is replaced by `bound_serial("adb")`, which reads `device.json`.
 - `scripts/build_first_boot.sh`: builds everything for the first boot. `--kernel-arg` and `--edge-scheduler` were added to
   `build_pad_storage_payload.py` for it, and `build_pad_display.py` supplies stand-ins for the modules that build leaves out.
-- `PadPmicGlink.cpp`: his, except that USB power output is off (`hw.opd2404_usb_otg`, ask the owner before turning it on).
 - `PadAdsp.cpp`, `PadAdspFirmware.*`: from the old port. They start the audio DSP, which battery level, charging and speakers need, with
   the firmware read from the tablet's own `modem_b`.
 - `scripts/build_ram_boot.py`, `PAD_RAM_PAYLOAD`, `PadInitrdDxe.c`: the image for a start without flashing. Header version 3.
@@ -85,8 +84,7 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
   for the driver's own protected files; the code signature is still checked. Off with `gpu-bundle-mmap=0`. Drop it when `sources/UniXNU` has it.
 - Taken from the old port on 2026-12-24 (list with reasons in `HANDOFF.md`): power votes that free their slot, two `patches/iris33/` fixes,
   no volume keys while power is held, the Bluetooth keyboard link, pointer at other resolutions, camera colours and port power, `package/power-guard/` (shuts down at an empty battery, screen off when idle),
-  Its USB host work was left out: his v519 has one that worked on his tablet. Here it gives no 5 V to devices
-  (`hw.opd2404_usb_otg` is 0; ask the owner before turning it on).
+  Its USB host work was left out: his v519 has one that worked on his tablet. USB devices get 5 V with his default since the owner agreed on 2026-12-24.
 - `PadUfsBootTrace.inc`: his restart of the tablet after 60 s without Wi-Fi is off (`resetWithoutWifi`).
 - Panel colour data (`PadDpuColor.inc` needs it) comes from this tablet's `vendor.img`: `../inputs/firmware/display/`. Never commit it.
 - Never wait with interrupts off: this kernel panics after 500 us of it (the old port had that check switched off on its command line).
@@ -103,7 +101,10 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
     line `video-layer` counts these and gives the reason. The same goes for a movie turned in a way the display cannot do.
   - `build_pad_wifi_addon.py --video-firmware`: puts the tablet's `vpu33_4v.mbn` into the image. Without it every hardware decode fails
     (`fw_rc=-2` in the record; `rpmh=7` there is normal).
-- `PadAudioPlugIn.c` also keeps the volume over a restart.
+- `PadAudioPlugIn.c` also keeps the volume over a restart. Its input waits 1440 frames instead of 192: the microphone had gaps.
+- `PadCameraPicture.h` replaces his picture conversion, exposure and white balance (green, dark and noisy pictures in a dim room). Test:
+  `tests/pad_camera_picture.cpp`. `scripts/tablet_camera_mic.sh DIRECTORY` takes a picture with each camera and counts the gaps of the microphone; it needs the
+  owner's permission on the screen. Look at the pictures only for this purpose and never commit them.
 
 Keep local changes small so that his updates merge easily: `git fetch upstream && git merge upstream/main`.
 

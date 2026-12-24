@@ -169,8 +169,7 @@ volatile unsigned fastrpcLinkUp;
 volatile unsigned fastrpcActive;
 volatile unsigned audioActive;
 volatile int fastchgEnabled = 1;
-// The tablet gives no power to USB devices until sysctl hw.opd2404_usb_otg=1.
-volatile int otgEnabled = 0;
+volatile int otgEnabled = 1;
 unsigned started;
 int step;
 void phase(int value) { __atomic_store_n(&step, value, __ATOMIC_RELEASE); }
