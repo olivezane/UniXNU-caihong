@@ -50,6 +50,11 @@ if ! grep -q split_off_outside $WORK/native-metal/rust/metal-plan/src/sync.rs; t
     git -C $WORK/native-metal apply $PWD/patches/native-metal/shader-writes-before-render-target.patch
     rm -f $METAL/plugin-build.json
 fi
+# Pictures that Photo Booth saves were black where the GPU had not drawn yet.
+if ! grep -q 'Photo Booth stills' $WORK/native-metal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm; then
+    git -C $WORK/native-metal apply $PWD/patches/native-metal/surface-read-after-scheduled.patch
+    rm -f $METAL/plugin-build.json
+fi
 [ -f $METAL/plugin-build.json ] || python3 scripts/build_pad_native_metal_r3.py --source .cache/pad-metal-linux/native-metal
 python3 scripts/build_pad_coverd.py
 # The boot shim plus the Wi-Fi firmware, the network service and the CoreAudio plug-in for the speakers.

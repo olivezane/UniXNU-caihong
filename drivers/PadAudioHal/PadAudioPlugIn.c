@@ -24,6 +24,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <os/log.h>
+#include "PadAudioLoudness.h"
 #include "PadAudioAbi.h"
 
 enum {
@@ -797,8 +798,17 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         for (UInt32 i = 0; i < 2 * frames; ++i) { const Float32 v = fabsf(src[i]); if (v > peak) peak = v; }
         const UInt32 p = (UInt32)(fminf(peak, 1.0f) * 32767.0f);
         if (p > diag->mix_peak) diag->mix_peak = p;
-        for (UInt32 i = 0; i < frames; ++i, ++t) {
-            mixStereoAtomic(gOut + 2 * (t % SHENG_AUDIO_RING_FRAMES), src[2 * i] * g, src[2 * i + 1] * g);
+        static PadLoudness loudness = {1.0f};
+        const Float32 gain = g * padLoudnessGain(gVolume);
+        Float32 factor[PAD_LOUDNESS_CHUNK];
+        for (UInt32 done = 0; done < frames;) {
+            const UInt32 n = frames - done < PAD_LOUDNESS_CHUNK ? frames - done : PAD_LOUDNESS_CHUNK;
+            const Float32 *part = src + 2 * done;
+            padLoudnessFactors(&loudness, part, n, gain, factor);
+            for (UInt32 i = 0; i < n; ++i, ++t) {
+                mixStereoAtomic(gOut + 2 * (t % SHENG_AUDIO_RING_FRAMES), part[2 * i] * factor[i], part[2 * i + 1] * factor[i]);
+            }
+            done += n;
         }
         atomicMaxU64(&gControl->out_written, t);
         __atomic_store_n(&gControl->out_written_host, host, __ATOMIC_RELEASE);

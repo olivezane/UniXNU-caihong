@@ -79,6 +79,8 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
   `patches/native-metal/shader-writes-before-render-target.patch`, `patches/mesa/opd2404-a7xx-ir3-quirks.patch` and
   `patches/native-metal/caihong-cache-revision.patch`. Drop the first patch when the driver has the fix. To try a new driver without a restart:
   `HEAP_CHECK_DRIVER` in `scripts/tablet_heap_check.sh`.
+- `patches/native-metal/surface-read-after-scheduled.patch`: a program that draws a picture and reads it at once gets all of it. Without it Photo Booth saves
+  pictures with black parts. The old port had this fix; keep it whenever the driver changes. Test: `scripts/tablet_surface_check.sh`.
 - `patches/xnu/upstream-macos-gpu-bundles-sandbox-map.patch`: official UniXNU patch (2026-12-21), unchanged. Our UniXNU is older than it. Apple's sandbox
   rules do not let `com.apple.WebKit.GPU` load a driver from `/Library/GPUBundles`, so Safari drew without the GPU. The patch skips that one check
   for the driver's own protected files; the code signature is still checked. Off with `gpu-bundle-mmap=0`. Drop it when `sources/UniXNU` has it.
@@ -101,6 +103,7 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
     line `video-layer` counts these and gives the reason. The same goes for a movie turned in a way the display cannot do.
   - `build_pad_wifi_addon.py --video-firmware`: puts the tablet's `vpu33_4v.mbn` into the image. Without it every hardware decode fails
     (`fw_rc=-2` in the record; `rpmh=7` there is normal).
+- `PadAudioLoudness.h`: up to 6 dB more for the speakers, with a limiter, in place of the gain Android's Dolby adds. Test: `tests/pad_audio_loudness.c`.
 - `PadAudioPlugIn.c` also keeps the volume over a restart. Its input waits 1440 frames instead of 192: the microphone had gaps.
 - `PadCameraPicture.h` replaces his picture conversion, exposure and white balance (green, dark and noisy pictures in a dim room). Test:
   `tests/pad_camera_picture.cpp`. `scripts/tablet_camera_mic.sh DIRECTORY` takes a picture with each camera and counts the gaps of the microphone; it needs the

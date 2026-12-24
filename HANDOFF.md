@@ -342,3 +342,20 @@ WindowServer 把视频作为单独一层交给显示，被拒的帧会一直重�
   - USB：`usb_otg=1`；接外设和插回充电器都还没有测。存储错误 0，显卡故障 0。
 - **用户确认（22:58）：打字、插 U 盘、插回充电器、录音都正常，同意刷入。** 23:00 刷入启动分区（数据未动），36 秒后可远程连接，键盘 `attach=1`，存储错误 0，显卡故障 0。
 - 和他相比还剩：手写笔充电（关）、最深待机（关）、保护套唤醒、外接显示器、明亮环境的摄像头、长时间使用，都没有试过。
+
+### Photo Booth 前置照片有黑块、音量偏小（2026-12-24 23:10，用户报告）
+
+- **黑块**：经用户同意看了他拍的两张。前置那张上半部全黑，沿整图对角线切开，边缘是 16×4 小块；后置那张完整，只是碰巧赶上。与旧移植 67/68 查明的是同一个问题
+  （旧 `HANDOFF.md` “视频颜色、拍照黑块”）：程序只等 `waitUntilScheduled` 就读 IOSurface，UniXNU 的 `IOSurfaceLock` 不等 GPU。
+  换回 breezeczz 的驱动时没有带上旧修复；他的驱动只对 WindowServer 和 replayd 等待。与摄像头驱动、`PadCameraPicture.h` 无关。
+  - 补丁 `patches/native-metal/surface-read-after-scheduled.patch`，条件与旧修复相同：写过 IOSurface、没有送显、不是 WindowServer，就等 GPU 画完。
+  - 测试 `scripts/tablet_surface_check.sh [平板上的驱动]`。平板上实测 `scheduled`：已装的驱动 2016 张里 2016 张不完整，新驱动 1596 张 0 张。
+    `heap_check` 两种设置各 3023 次核对，0 错。新驱动 cdhash `8f2cc8b5…`。
+  - 不在覆盖范围：画完只 `commit`，或只等另一个空的命令缓冲（`scheduled-empty`），仍然读不全。如果照片还有黑块，先查这两种。
+- **音量**：功放寄存器与原厂 `mixer_paths.xml` 的 `Music` 档一致。原厂扬声器曲线（`my_product/etc/default_volume_tables.xml`，160 格）：31 % -28.5、50 % -19、
+  75 % -8、100 % 0 dB；我们 -30.2、-15.9、-4、0 dB，不比原厂低。原厂在曲线之后还有杜比处理，增益在二进制里，**没有读到数值**。
+  - 改法 `drivers/PadAudioHal/PadAudioLoudness.h`，只作用于扬声器：50 % 以上 +6 dB，往下逐渐减到 0（最低音量用户确认过合适），带限幅器。+6 dB 是估计值，听感由用户定。
+    电脑测试 `tests/pad_audio_loudness.c`：不超过上限，满音量正弦失真 0.37 %。
+  - 原厂设置文件在 `.cache/stock-audio/`（不提交），用 OTA 包里的 `odm`、`my_product` 解出。
+- 镜像 `out/candidates/20261224-2315-photo-volume/`（上面两项，其余同 2250）：检查通过，23:16 从内存启动，**未刷入**。系统里装上的驱动实测 `scheduled` 1382 张 0 不完整，
+  `heap_check` 3023 次 0 错，显卡故障 0，存储错误 0。Photo Booth 实拍和音量听感待用户确认。换驱动后 `check_diag.py` 里的 cdhash 要跟着改。

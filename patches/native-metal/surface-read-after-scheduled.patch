@@ -1,0 +1,26 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 42a6c68..626fc08 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -28554,6 +28554,11 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+ }
+ - (void)waitUntilScheduled {
+     NM_CPUPROF_SCOPE(kNmProfWaitSched);
++    // IOGPUFamily makes IOSurfaceLock wait for the GPU's writes. UniXNU has no such wait, so an app that draws into a surface, waits
++    // only until scheduled and then reads it gets a half-drawn picture (Photo Booth stills). Wait for the GPU here instead.
++    // WindowServer has its own rule, and frames on their way to the screen are not read back.
++    BOOL presents = NO;
++    NMV2_LOCK(self) { presents = _presentedDrawables.count > 0; }
+     if (__builtin_expect(gNmCpuProf.active.load(std::memory_order_relaxed), 0) &&
+         pthread_equal(pthread_self(), gNmCpuProf.mainTid)) {
+         void *bt[8] = {};
+@@ -28581,7 +28586,8 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+     for (;;) {
+         const BOOL reentrant = [self _isOccupyingCallbackQueueLocked];
+         if ((reentrant || onPresentQ) ? _submitDone : _scheduledHandlersDone) {
+-            break;
++            if (reentrant || onPresentQ || !_hasExternalIosurfaceWrite || presents || _gpuFenceRetired ||
++                _completionStatePublished || nm_v2_is_window_server_proc()) break;
+         }
+         _waitCondWaiters += 1u;
+         [_waitCond wait];
