@@ -741,8 +741,6 @@ if direct_ufs:
     protocol_view.write_text(protocol.replace(clear, "uint8_t clear[1]={0};int r;"))
     touch_sources = [device / "package/PadTouchTransport.cpp", device / "package/PadQupSerialVote.cpp",
                      geni_spi / "GeniSpi.c", protocol_view]
-    if os.environ.get("UNIXNU_PAD_SCREEN_DIAG") == "1":
-        source = source.replace("    flags = [", "    flags = ['-DXNU_PAD_SCREEN_DIAG=1'] + [", 1)
     if os.environ.get("UNIXNU_PAD_IRIS33") == "1":
         sys.path.insert(0, str(device / "scripts"))
         from stage_pad_iris_firmware import board_header, stage

@@ -169,9 +169,6 @@ volatile unsigned fastrpcLinkUp;
 volatile unsigned fastrpcActive;
 volatile unsigned audioActive;
 volatile int fastchgEnabled = 1;
-// opd2404-fastchg: 1 (default) charges at 5 V with the temperature, voltage and current limits below; 2 also requests 9 V and sets up
-// the SC8547 charge pump; 0 leaves everything to the DSP's own defaults, without those limits.
-volatile int highVoltage = 0;
 // The tablet gives no power to USB devices until sysctl hw.opd2404_usb_otg=1.
 volatile int otgEnabled = 0;
 unsigned started;
@@ -274,7 +271,7 @@ void evaluateFastCharge(Session *s, const PadBatteryReading &r) {
     // OPD2404 FDT oplus_spec,vbus_ov_thr_mv = 10200 mV. Never exceed 9V on PM8550B buck.
     const bool vbusOverVolt = vbusUv > 10000000;
     const bool isFullOrTail = (status == 4) || (vbattUv >= 4420000 && ibattUa > -500000);
-    const bool allowHv = highVoltage && normalBand && !vbusOverVolt && !isFullOrTail;
+    const bool allowHv = normalBand && !vbusOverVolt && !isFullOrTail;
 
     // Exact Android oplus_chg_8350_get_charger_type mapping (verified from oplus_chg_v2.ko):
     //   adap == 6 (PD), 7 (PD_DRP), 8 (PPS), 17 (PD_SDP)
@@ -1271,8 +1268,7 @@ extern "C" unsigned opd2404_audio_report(char *out, size_t room) {
 }
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "caihong-pmic-glink");
-    // Initialization writes the charge pump's over-voltage limits. Without 9 V leave the chip untouched.
-    if (highVoltage && opd2404_sc8547_init) opd2404_sc8547_init();
+    if (opd2404_sc8547_init) opd2404_sc8547_init();
     auto *session = IONewZero(Session, 1);
     if (session) {
         session->audioBuffers = IONewZero(uint8_t, audioBufferBytes);
@@ -1296,7 +1292,6 @@ extern "C" void opd2404_charger_start() {
     unsigned fastchgArg = 1;
     if (PE_parse_boot_argn("opd2404-fastchg", &fastchgArg, sizeof(fastchgArg))) {
         __atomic_store_n(&fastchgEnabled, fastchgArg != 0 ? 1 : 0, __ATOMIC_RELEASE);
-        if (fastchgArg == 2) highVoltage = 1;
     }
     traceLock = IOLockAlloc();
     glinkLock = IOLockAlloc();

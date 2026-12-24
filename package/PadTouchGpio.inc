@@ -73,33 +73,6 @@ static void padTouchForward(PadTouchWire &wire, bool enabled)
     IOSimpleLockUnlockEnableInterrupt(padTouchIrqLock, state);
 }
 
-#if defined(XNU_PAD_SCREEN_DIAG)
-// Test images only: one finger from hw.opd2404_touch_inject, handed to the same code as a packet of the panel, on the same thread.
-// Bit 31: waiting, bit 30: down, then x and y in panel pixels (12 bits each).
-static uint32_t padTouchInjected;
-extern "C" int opd2404_touch_inject(unsigned x, unsigned y, bool down)
-{
-    if (__atomic_load_n(&padTouchBusState, __ATOMIC_ACQUIRE) != 3u) return -1;
-    __atomic_store_n(&padTouchInjected, 1u << 31 | (down ? 1u << 30 : 0u) | (x & 4095u) << 12 | (y & 4095u), __ATOMIC_RELEASE);
-    thread_wakeup((event_t)&padTouchIrqs);
-    return 0;
-}
-static bool padTouchTakeInjected(uint8_t *packet)
-{
-    const uint32_t v = __atomic_exchange_n(&padTouchInjected, 0u, __ATOMIC_ACQ_REL);
-    if (!v) return false;
-    memset(packet, 0, 65);
-    if (v & 1u << 30) {
-        const unsigned along = (v >> 12 & 4095u) * 10u, across = 21199u - (v & 4095u) * 10u;
-        packet[0] = 10 << 3 | 1;    // finger 10, which a hand on the panel gets last
-        packet[1] = uint8_t(across >> 8); packet[2] = uint8_t(across);
-        packet[3] = uint8_t(along >> 8); packet[4] = uint8_t(along);
-        packet[5] = 8;
-    }
-    return true;
-}
-#endif
-
 static void padTouchWait(bool routed, unsigned generation)
 {
     if (!routed) { __atomic_add_fetch(&padTouchPolls, 1u, __ATOMIC_RELAXED); IOSleep(5); return; }
@@ -112,12 +85,6 @@ static void padTouchWait(bool routed, unsigned generation)
         clear_wait(current_thread(), THREAD_AWAKENED);
         return;
     }
-#if defined(XNU_PAD_SCREEN_DIAG)
-    if (__atomic_load_n(&padTouchInjected, __ATOMIC_ACQUIRE)) {
-        clear_wait(current_thread(), THREAD_AWAKENED);
-        return;
-    }
-#endif
     __atomic_add_fetch(&padTouchWaits, 1u, __ATOMIC_RELAXED);
     if (thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT)
         __atomic_add_fetch(&padTouchTimeouts, 1u, __ATOMIC_RELAXED);
@@ -482,9 +449,6 @@ static void padRunTouchWire(const TouchTransport &s)
         const bool latched = raw || generation != serviced || (!wire.edgeCapture && wasHigh && !high);
         wasHigh = high;
         serviced = generation;
-#if defined(XNU_PAD_SCREEN_DIAG)
-        if (!latched && !asleep && padTouchTakeInjected(packet)) { opd2404_digitizer_frame(packet); continue; }
-#endif
         if (high) __atomic_fetch_add(&padTouchIrqHigh, 1u, __ATOMIC_RELAXED);
         if (latched) {
             __atomic_fetch_add(&padTouchEdges, 1u, __ATOMIC_RELAXED);

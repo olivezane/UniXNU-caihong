@@ -61,13 +61,6 @@ inline Frame readFrame(const uint8_t *data, bool whole, uint16_t *pixels, unsign
     if (whole) for (unsigned i=0;i<2;++i) frame.full[i]=frameHash(data,i);
     return frame;
 }
-// One rectangle of the finished picture, unscaled. The same conditions as readFrame() apply.
-inline bool readRegion(const uint8_t *data, unsigned x, unsigned y, unsigned w, unsigned h, uint32_t *out) {
-    if (!w || !h || x>=2*width || y>=height || w>2*width-x || h>height-y) return false;
-    for (unsigned j=0;j<h;++j) for (unsigned i=0;i<w;++i)
-        out[j*w+i]=*reinterpret_cast<const uint32_t *>(data+offset(x+i,y+j));
-    return true;
-}
 constexpr uint32_t done = (1u<<1) | (1u<<4);
 constexpr uint32_t wbMask=6u, tapMask=15u;
 // SM8650 has three independent MERGE_3D flush bits. The other two

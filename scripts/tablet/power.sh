@@ -3,7 +3,7 @@
 sec=${1:-50}
 f() { sysctl -n "hw.opd2404_$1" 2>/dev/null; }
 D=$(mktemp -d)
-echo "screen off: $(f display_sleep) (needs root to change; the power key does it), cores lose power when idle: $(f cpu_idle_deep)"
+echo "screen off: $(f display_sleep) (needs root to change; the power key does it)"
 f display_pacing > $D/p0; f cpu_idle > $D/i0; f wifi_status | grep -o 'cnt=[0-9]*' | head -1 > $D/w0; t0=$(date +%s)
 top -l 2 -s $((sec - 6)) -n 14 -o cpu -stats pid,command,cpu,csw > $D/top & 
 while [ $(($(date +%s) - t0)) -lt "$sec" ]; do f charger_status | head -1 >> $D/c; f cpufreq_status | grep -oE 'state=[0-9]+|DDR.*lvl=[0-9]+|L3: en=1 vote=[0-9]+|busy=[0-9]+' | tr '\n' ' ' | sed 's/state=//g;s/DDR.*lvl=/ddr=/;s/L3: en=1 vote=/l3=/' >> $D/q; echo >> $D/q; f panel_hz >> $D/h; f backlight_status | grep -o 'cur=[0-9]*' | head -1 >> $D/b; sleep 2; done

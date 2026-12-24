@@ -1536,8 +1536,6 @@ bool padQualify() {
 static constexpr unsigned padHTotal = 738, padSlowLines = 4712, padFastLines = 2356;
 
 void padSetPeriods(volatile uint32_t *host[2], unsigned lines) {
-    // Both halves inside one frame, as padApplyPeriods (PadDpuPanel.inc) does it.
-    const boolean_t interrupts = padAwaitMidFrame(padRead(0x3600c) / padHTotal);
     for (unsigned i = 0; i < 2; ++i) {
         host[i][0x1e8 / 4] = 1;  // Double-buffer the host timing.
         __asm__ volatile("dsb sy" ::: "memory");
@@ -1551,7 +1549,6 @@ void padSetPeriods(volatile uint32_t *host[2], unsigned lines) {
     __asm__ volatile("dsb sy" ::: "memory");
     padWrite(0x16018, 1u << 31);
     __asm__ volatile("dsb sy" ::: "memory");
-    (void)ml_set_interrupts_enabled(interrupts);
 }
 
 void padSelectRefresh() {
@@ -1696,9 +1693,7 @@ void padAutoHzObserveSwap(uint64_t nowAbs) {
     }
     if (videoTarget && !recentInput) {
         if (curHz != videoTarget) (void)padSwitchPanelHzAsync(videoTarget, 3u);
-    } else if (curHz < maxHz && (recentInput || padAutoDtCount >= 3u)) {
-        // A lone redraw with nobody at the tablet (a blinking caret, the clock) stays at the low rate: raising it for each one switched the
-        // panel twice a second. Three short intervals in a row are movement.
+    } else if (curHz < maxHz) {
         (void)padSwitchPanelHzAsync(maxHz, 1u);
     }
     if (padAutoHzTimer) {

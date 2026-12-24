@@ -27,8 +27,10 @@ The device tree and vendor firmware must come from this tablet, never from his h
   partition, or change charging. Say what is lost and whether it can be undone. `userdata` holds the owner's current macOS data.
 - Start images with `fastboot boot`. To try a new build, use `out/first-boot/ram-boot.img`: it carries the kernel and add-ons itself, so
   nothing is flashed. Flash the boot area only when the owner asks for it.
-- His UFS multi-queue (`opd2404-ufs-mcq`) and inline encryption (`opd2404-ufs-ice`) are **on by default** and can damage data if they
-  misbehave on this board. Start with both set to 0 and ask the owner before enabling them.
+- UFS multi-queue, inline encryption and 9 V charging run with his defaults: the owner agreed on 2026-12-24. His deepest standby
+  (`deep-sleep`) stays off until the owner agrees to that one too.
+- **His original first.** The owner asked on 2026-12-24 to go back to his version wherever it works and to keep only changes that fixed a fault
+  seen on this tablet. Try his version on the tablet before you change it.
 - `scripts/pad_remote_boot.*`, `scripts/install_pad_ufs.py` and `scripts/prepare_pad_ufs_gpt.py` expect his Android, slot A and
   partition offsets. Do not run them on this tablet.
 - `device.json` holds the real serial. It is tracked upstream, so it is marked `skip-worktree` here. Never commit it. `origin` is a
@@ -63,8 +65,7 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
 - `scripts/*.py`: his serial is replaced by `bound_serial("adb")`, which reads `device.json`.
 - `scripts/build_first_boot.sh`: builds everything for the first boot. `--kernel-arg` and `--edge-scheduler` were added to
   `build_pad_storage_payload.py` for it, and `build_pad_display.py` supplies stand-ins for the modules that build leaves out.
-- `PadPmicGlink.cpp`: charges at 5 V with its temperature, voltage and current limits; the charge pump is left untouched and USB power
-  output is off. `opd2404-fastchg=2` adds 9 V and the charge pump (ask the owner first), `0` drops the limits, so do not use it.
+- `PadPmicGlink.cpp`: his, except that USB power output is off (`hw.opd2404_usb_otg`, ask the owner before turning it on).
 - `PadAdsp.cpp`, `PadAdspFirmware.*`: from the old port. They start the audio DSP, which battery level, charging and speakers need, with
   the firmware read from the tablet's own `modem_b`.
 - `scripts/build_ram_boot.py`, `PAD_RAM_PAYLOAD`, `PadInitrdDxe.c`: the image for a start without flashing. Header version 3.
@@ -81,12 +82,9 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
   rules do not let `com.apple.WebKit.GPU` load a driver from `/Library/GPUBundles`, so Safari drew without the GPU. The patch skips that one check
   for the driver's own protected files; the code signature is still checked. Off with `gpu-bundle-mmap=0`. Drop it when `sources/UniXNU` has it.
 - Taken from the old port on 2026-12-24 (list with reasons in `HANDOFF.md`): power votes that free their slot, two `patches/iris33/` fixes,
-  no volume keys while power is held, the Bluetooth keyboard link, pointer at other resolutions, calm automatic refresh rate, both panel
-  halves changed in one frame, camera colours and port power, `package/power-guard/` (shuts down at an empty battery, screen off when idle),
+  no volume keys while power is held, the Bluetooth keyboard link, pointer at other resolutions, camera colours and port power, `package/power-guard/` (shuts down at an empty battery, screen off when idle),
   Its USB host work was left out: his v519 has one that worked on his tablet. Here it gives no 5 V to devices
   (`hw.opd2404_usb_otg` is 0; ask the owner before turning it on).
-- `patches/adreno740/ifpc-off-before-context-switch.patch`: official Adreno740 `7bc4d61`, applied by `build_first_boot.sh`. Drop it when the
-  driver version moves past that commit.
 - `PadUfsBootTrace.inc`: his restart of the tablet after 60 s without Wi-Fi is off (`resetWithoutWifi`).
 - Panel colour data (`PadDpuColor.inc` needs it) comes from this tablet's `vendor.img`: `../inputs/firmware/display/`. Never commit it.
 - Never wait with interrupts off: this kernel panics after 500 us of it (the old port had that check switched off on its command line).
@@ -136,18 +134,17 @@ there, not here**; this file keeps only rules, differences and current conclusio
   the screen shows) and `scripts/tablet/web_layers.html` with `scripts/show_web_layers.py`. Test touch with a finger, not with mouse events:
   the owner has no mouse or keyboard, and macOS enlarges controls only for touch.
 - **Power** (measurements and open points in `HANDOFF.md`, tool `scripts/tablet_power.sh`):
-  - Idle cores lose their power (`opd2404-cpu-c4`, his default). `hw.opd2404_cpu_idle_deep=0/1` compares without a restart.
-  - Standby is decided by `package/power-guard/` alone: screen off for 5 minutes (`/Users/Shared/UniXNU/standby`, 0 = never), on battery, nothing
-    in use. Its log `/var/log/unixnu-power-guard.log` holds the charge before and after. The rules are tested by `tests/power_guard_standby.sh`.
-  - `deep-sleep=0`: his deepest standby takes the main supply away while the storage link still runs. Nothing in his code stops the link first.
-    **Ask the owner before `hw.opd2404_sleep_deep=1`** (root).
+  - Idle cores losing their power, system sleep and its timing are his. macOS decides when to sleep.
+  - `deep-sleep=0`: his deepest standby takes the main supply away while the storage link still runs. No step that stops the link first
+    was found in his code.
   - `PadSleep.cpp`: the cover's interrupt target is at bit 8 on this chip, and the power key's interrupt (INTID 513) has to be turned on; both
-    from the old port, where they woke this tablet.
+    from the old port, where they woke this tablet. The power key did so here too (22:18, sleep of 181 s); the cover is not tried.
+- **In test, started from memory at 22:09, not flashed:** `out/candidates/20261224-2205-his-original/`: his defaults for UFS multi-queue, encryption
+  and 9 V charging. No storage errors, about 16 W from a PD charger, 35 to 37 °C. Results in `HANDOFF.md`.
 - On the tablet call `/usr/bin/log`, not `log`: zsh has a builtin of that name.
-- Images built with `UNIXNU_PAD_SCREEN_DIAG=1` let any program read the screen and touch it: start them from memory only, never flash them.
 - **Not a fault of the tablet:** some web page elements do not load because the network blocks their hosts.
-- **Not confirmed:** colours and full screen of movies, automatic screen off, the saved volume, Bluetooth audio, long use, low battery (macOS
-  does not power off at 0 %, note from the old port), standby and waking from it.
+- **Not confirmed:** colours and full screen of movies, the saved volume, Bluetooth audio, long use, low battery (macOS
+  does not power off at 0 %, note from the old port), macOS going to standby on its own, waking with the cover, power use in standby.
 - Needed settings, all in `scripts/build_first_boot.sh`:
   - `offline-key-events=1 aks=1 aks-sls=3`: his key store service. Without it widgets and the keychain fail.
   - `acm_fastsim=1`: without it the boot stays at the Apple logo.
@@ -160,11 +157,11 @@ there, not here**; this file keeps only rules, differences and current conclusio
 - After the screen was off, his v519 may ask for the login password (`aks-screen-lock`, on by default).
 - A computer's USB port gives about 4 W, less than the tablet uses while it starts, so the level can fall there.
 - The system stays awake (`sleep-disabled = 1` in `board.toml`) and macOS never turns the screen off on its own (`opd2404-keepawake`);
-  `package/power-guard/` does it after the time set in System Settings, not yet seen on the tablet.
+  `package/power-guard/` does it after the time set in System Settings (seen on the tablet: 10 minutes).
 
 ## Reading a boot record
 
-The owner does not take photos of the screen. The kernel writes a record of the first 160 seconds and of the last two minutes to the
+The owner does not take photos of the screen. The kernel writes a record of the first 160 seconds to the
 end of the boot area. With the tablet in fastboot:
 
 - `python3 scripts/pad_reader.py start` starts the stock Linux kernel from memory, with all storage read-only, and connects by USB in about 8 s.

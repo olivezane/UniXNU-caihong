@@ -468,7 +468,7 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
                 powered = true;
                 lastFrame = now;
             }
-            IOSleep(detect ? 100 : 10);   // no cover at the contacts: look ten times a second only
+            IOSleep(10);
             continue;
         }
         const unsigned generation = __atomic_load_n(&pogoIrqs, __ATOMIC_ACQUIRE);

@@ -61,7 +61,7 @@ static void padSignalDisplayWait()
 // clocks (<= level 5 / 500 MHz). Zero overhead once GPU is already >= level 6 (578+ MHz).
 static void padNotifyGpuSubmit()
 {
-    // The panel's rate is not raised here: padAutoHzObserveSwap (PadDpuScanout.inc) does it for input and for movement, not for a lone redraw.
+    if (opd2404_display_input_activity) opd2404_display_input_activity(1u << 2);
     if (!__atomic_load_n(&padA750GraphicsReady, __ATOMIC_RELAXED)) return;
     if (__atomic_load_n(&native_gpu_dcvs[1], __ATOMIC_RELAXED) > 5u) return;
     const uint64_t now = mach_absolute_time();

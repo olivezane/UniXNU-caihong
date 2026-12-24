@@ -19,9 +19,7 @@ if [ "${1:-}" = "" ]; then
 fi
 # --kernel keeps the firmware, --payload-only also keeps the kernel. The firmware must match no kernel in particular.
 if [ "${1:-}" != --payload-only ]; then
-    # An official driver fix newer than the version that fits his edits.
     ADRENO=.cache/pad-metal-linux/adreno740-0bd6c5e
-    grep -q 'Disable IFPC BEFORE' $ADRENO/NativeAdrenoRing.cpp || git -C $ADRENO apply $PWD/patches/adreno740/ifpc-off-before-context-switch.patch
     # --dpu-commit-active: his frame queue. His display document (docs/caihong-dpu.md, v390) measures hw.opd2404_dpu_reuse_layout, which
     # exists only with this option. Without it every frame programs the whole display pipeline again.
     # --dpu-fence-gate: a frame whose drawing has finished goes to the display from the GPU thread. The owner's image 107, which did not
@@ -58,9 +56,8 @@ python3 scripts/build_pad_audio_hal.py
 python3 scripts/build_pad_wifi_addon.py --firmware ../inputs/firmware/wifi --metal out/first-boot/base-addon/runtime.json --stock-amss \
     --ssh-key .cache/ssh/tablet.pub --audio-hal out/power-caihong/audio-hal --video-firmware ../inputs/firmware/video/vpu33_4v.mbn --output out/first-boot/wireless
 # Without --stay-in-macos nothing feeds the firmware's 32 second watchdog and every boot ends in a reset.
-# The queue and encryption options stay off until the owner agrees to them. deep-sleep=0: system
-# sleep keeps the main supply on, because nothing stops the storage link before it goes (hw.opd2404_sleep_deep, ask the owner first).
-# Charging: opd2404-fastchg is left at its default, 5 V with the temperature, voltage and current limits of PadPmicGlink.cpp.
+# UFS multi-queue, inline encryption and 9 V charging run with his defaults (on), as the owner asked on 2026-12-24. deep-sleep=0: system
+# sleep keeps the main supply on, because nothing stops the storage link before it goes. Ask the owner before leaving it out.
 # WindowServer aborts without a Metal device. --gpu-stock-dvfs is required: without it the GPU firmware refuses the clock table.
 # offline-key-events, aks and aks-sls start his AppleKeyStoreState service (porting.toml, keystore-state). Without it every program is told
 # that the device is locked: desktop widgets refuse to load and the keychain stores nothing. opd2404-a750-smmu-observe=1 is already the
@@ -71,7 +68,6 @@ python3 scripts/build_pad_storage_payload.py --direct-ufs --edge-scheduler --cpu
     --stay-in-macos --panic-screen \
     --dpu-scanout 2 --dpu-vblank --panel-120hz --touch-transport \
     --a750-graphics --gpu-stock-dvfs --a750-metal-runtime out/first-boot/wireless/build.json --wifi-pcie 4 --kernel-arg apfs-boot-shim=1 \
-    --kernel-arg opd2404-ufs-mcq=0 --kernel-arg opd2404-ufs-ice=0 \
     --kernel-arg opd2404-pencil=0 --kernel-arg deep-sleep=0 \
     --kernel-arg acm_fastsim=1 --kernel-arg offline-key-events=1 --kernel-arg aks=1 --kernel-arg aks-sls=3 \
     --drop-kernel-arg serial=3 --drop-kernel-arg opd2404-a750-smmu-observe=1 \

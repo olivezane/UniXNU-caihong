@@ -97,7 +97,6 @@ volatile uint32_t gStage = 0;
 volatile uint32_t gMode = kModeNone;
 volatile uint32_t gEnabled = 0;
 volatile uint32_t gSleepPaused = 0;
-volatile uint32_t gUserOff = 0;         // hw.opd2404_cpu_idle_deep=0: cores only wait (WFI); those already down are still woken by the timer
 volatile uint32_t gCoreMask = 0xFFU;
 volatile uint32_t gOsiActive = 0;
 volatile int32_t  gOsiRc = -999;
@@ -341,7 +340,6 @@ boolean_t idleEnterHook(int cpu, uint64_t deltaNs)
         return FALSE;
     }
     if (!__atomic_load_n(&gEnabled, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&gUserOff, __ATOMIC_ACQUIRE) != 0U ||
         __atomic_load_n(&gSleepPaused, __ATOMIC_ACQUIRE) != 0U) {
         return FALSE;
     }
@@ -848,16 +846,6 @@ extern "C" void opd2404_cpu_idle_nudge_wfi_cores(void)
             }
         }
     }
-}
-
-extern "C" int opd2404_cpu_idle_deep_get(void)
-{
-    return __atomic_load_n(&gEnabled, __ATOMIC_ACQUIRE) != 0U && __atomic_load_n(&gUserOff, __ATOMIC_ACQUIRE) == 0U;
-}
-
-extern "C" void opd2404_cpu_idle_deep_set(int on)
-{
-    __atomic_store_n(&gUserOff, on ? 0U : 1U, __ATOMIC_RELEASE);
 }
 
 extern "C" void opd2404_cpu_idle_set_sleep_pause(bool pause)

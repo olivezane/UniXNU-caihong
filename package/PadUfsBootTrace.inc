@@ -50,7 +50,6 @@ extern "C" volatile uint32_t armcpu_wdt_freq __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_wdt_reset_started __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_last_pet_cnt __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_arm_deadline __attribute__((weak_import));
-extern "C" bool opd2404_gop_asleep() __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_panic_cnt __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_gpu_reset_cnt __attribute__((weak_import));
 extern "C" volatile uint64_t armcpu_wdt_cpu0_cnt __attribute__((weak_import));
@@ -2377,16 +2376,6 @@ static void padWriteBootTrace(void *context, wait_result_t result)
     unsigned captureSecond = 0;
     if (PE_get_default("opd2404-capture-second", &captureSecond, sizeof(captureSecond)) && captureSecond <= window)
         desktop.captureAtMs = captureSecond * 1000;
-    // Without scanout captures their slots hold a ring of the latest samples, see below. Nothing of an earlier start may stay in the area.
-    constexpr uint32_t ringFirst = kPadDesktopFrameFirst, ringSlots = kPadGpuHangSector - ringFirst;
-    const bool ring = stayInMacos && window && !pixels;
-    if (ring) {
-        if (auto *blank = static_cast<uint8_t *>(IOMallocZero(4096))) {
-            for (uint32_t slot = 2; slot < kPadGpuHangSector; ++slot)
-                if (hostWrite4k(0, padTraceFirst + slot, 1, blank, false) != kIOReturnSuccess) break;
-            IOFree(blank, 4096);
-        }
-    }
     uint32_t sequence = 2;
     for (; sequence <= last; ++sequence) {
         IOSleep(window && sequence > earlySamples ? lateInterval : earlyIntervalMs);
@@ -2416,17 +2405,6 @@ static void padWriteBootTrace(void *context, wait_result_t result)
             if (stayInMacos && desktopRunning && hasNonBlackPixels)
                 __atomic_store_n(&padDesktopKeepalive, true, __ATOMIC_RELEASE);
         }
-    }
-    // A freeze long after the start leaves its last two minutes here (4 KiB every 2.5 s, every 30 s while the screen is off).
-    for (uint32_t slot = 0; ring && sequence > last; slot = (slot + 1) % ringSlots, ++sequence) {
-        IOSleep(opd2404_gop_asleep && opd2404_gop_asleep() ? 30000 : 2500);
-        const uint64_t elapsed = PadGunyahWatchdog::counter() - start;
-        sample->sequence = sequence;
-        sample->displayStage = &native_legacy_stage ? native_legacy_stage : 0;
-        sample->ufsStep = native_ufs_root_step;
-        padCopyBootMessages(sample, frequency ? elapsed * 1000 / frequency : 0);
-        if (hostWrite4k(0, padTraceFirst + ringFirst + slot, 1, sample, true) != kIOReturnSuccess)
-            break;
     }
     // Once resident desktop is active, capture at most one post-window unlocked
     // snapshot and then exit instead of issuing FUA UFS writes every 5 seconds.

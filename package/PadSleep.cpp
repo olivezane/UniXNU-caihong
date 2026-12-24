@@ -57,7 +57,6 @@ extern "C" void opd2404_bcast_sleep_disarm(void) __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_deep_sleep_cold __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_deep_sleep_warm __attribute__((weak_import));
 extern "C" volatile int32_t  armcpu_deep_sleep_last_rc __attribute__((weak_import));
-extern "C" volatile uint32_t armcpu_deep_sleep_enabled __attribute__((weak_import));
 extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" IOReturn armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
 extern "C" int opd2404_power_button_irq_arm(void) __attribute__((weak_import));
@@ -144,12 +143,6 @@ inline uint32_t readHallRaw()
     return gTlmm ? (*tlmmReg(kHallGpio, kRegIo) & 1U) : 1U;
 }
 
-// The votes that take the main supply away are written only when the deep state may be entered (deep-sleep, hw.opd2404_sleep_deep).
-inline bool deepAllowed()
-{
-    return !&armcpu_deep_sleep_enabled || __atomic_load_n(&armcpu_deep_sleep_enabled, __ATOMIC_ACQUIRE) != 0U;
-}
-
 void sleepPrepare()
 {
     __atomic_store_n(&gWakeSource, kWakeNone, __ATOMIC_RELEASE);
@@ -157,7 +150,7 @@ void sleepPrepare()
     if (&opd2404_wdt_sleep_prepare) {
         opd2404_wdt_sleep_prepare();
     }
-    if (deepAllowed() && &opd2404_rpmh_program_sleep_wake) {
+    if (&opd2404_rpmh_program_sleep_wake) {
         __atomic_store_n(&gLastRpmhTcsCmds, opd2404_rpmh_program_sleep_wake(true), __ATOMIC_RELEASE);
     }
     if (gTlmm) {
@@ -251,7 +244,7 @@ void sleepTick()
     if (&opd2404_wdt_sleep_tick) {
         opd2404_wdt_sleep_tick();
     }
-    if (deepAllowed() && &opd2404_rpmh_program_sleep_wake) {
+    if (&opd2404_rpmh_program_sleep_wake) {
         __atomic_store_n(&gLastRpmhTcsCmds, opd2404_rpmh_program_sleep_wake(true), __ATOMIC_RELEASE);
     }
 }
@@ -312,8 +305,6 @@ IOReturn sleepWakeInterest(void *, void *, natural_t message, IOService *, void 
         if (&opd2404_cpu_idle_set_sleep_pause) {
             opd2404_cpu_idle_set_sleep_pause(false);
         }
-        // Woken by the timer from a sleep that began in the dark (power-guard looks at the battery): the screen stays off.
-        if (__atomic_load_n(&gWakeSource, __ATOMIC_ACQUIRE) == kWakeNone && !gDisplayWasAwake) break;
         if (&opd2404_display_sleep_request && (!&opd2404_gop_asleep || opd2404_gop_asleep())) {
             opd2404_display_sleep_request(false);
         }
@@ -518,7 +509,7 @@ extern "C" unsigned opd2404_sleep_report(char *out, size_t size)
     const int n = snprintf(out, size,
         "OPD2404 sleep: stage=%d reg_rc=%d armcpu_en=%u pmrd_disabled=%u wake_after_s=%u "
         "will_sleep=%u has_woken=%u prep=%u hall_wakes=%u pwr_wakes=%u spur_hall=%u ticks=%u "
-        "rpmh_tcs=%d button_irq=%d/%u deep_on=%u pdc=(ver=0x%x,en0=0x%x)\n"
+        "rpmh_tcs=%d button_irq=%d/%u pdc=(ver=0x%x,en0=0x%x)\n"
         "  armcpu: phase=%u entries=%u asleep_ms=%llu last_intid=%u last_reason=%u "
         "spurious=%u masked=%u ticks=%u unarmed=%u cpu_off_fail=%u "
         "deep=(cold=%u,warm=%u,rc=%d)\n"
@@ -537,7 +528,6 @@ extern "C" unsigned opd2404_sleep_report(char *out, size_t size)
         __atomic_load_n(&gTickCount, __ATOMIC_RELAXED),
         __atomic_load_n(&gLastRpmhTcsCmds, __ATOMIC_ACQUIRE),
         __atomic_load_n(&gButtonIrqRc, __ATOMIC_ACQUIRE), __atomic_load_n(&gButtonIrqs, __ATOMIC_RELAXED),
-        deepAllowed() ? 1U : 0U,
         gPdcVer, gPdcEn0,
         phase, entries, static_cast<unsigned long long>(asleepMs),
         lastInt, lastReason, spurious, masked, ticks, unarmed, cpuOffFail,

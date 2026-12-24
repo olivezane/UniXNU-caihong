@@ -662,11 +662,9 @@ def main():
         display_source = ('#define OPD2404_DIRECT_GOP 1\n#include <stdint.h>\n#include <kern/thread_call.h>\n'
                           '#include <libkern/c++/OSSerialize.h>\n'
                           f'#define PAD_DPU_COMMIT_ACTIVE {int(os.environ.get("UNIXNU_PAD_DPU_COMMIT_ACTIVE") == "1")}\n'
-                          + ('#define XNU_PAD_SCREEN_DIAG 1\n' if os.environ.get("UNIXNU_PAD_SCREEN_DIAG") == "1" else '') +
                           f'#define PAD_BACKLIGHT_PM {int(os.environ.get("UNIXNU_PAD_BACKLIGHT_PM") == "1")}\n'
                           'extern "C" bool opd2404_backlight_power(bool);\n'
                           f'#define PAD_DPU_FENCE_GATE {int(os.environ.get("UNIXNU_PAD_DPU_FENCE_GATE") == "1")}\n'
-                          'extern "C" boolean_t ml_set_interrupts_enabled(boolean_t enable);\n'
                           'extern "C" uint32_t opd2404_flip_stats[5], opd2404_pack_workers[2], opd2404_panel_mode[4];\n'
                           'extern "C" int opd2404_frame_fences(uint32_t *, uint32_t *);\n'
                           'extern "C" uint32_t opd2404_source_views[4];\n'
