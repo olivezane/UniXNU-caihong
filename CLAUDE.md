@@ -60,6 +60,8 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
   - `build_pad_source_storage.py`: the kernel cuts `userdata` into these ranges.
   - `PadProbeResetDxe.c`: the firmware accepts the stock `userdata` entry (number 14) as the boot volume.
   - `scripts/build_userdata_image.py`: joins the three images into one sparse image.
+- The data image is formatted at 32 GiB. On 2026-12-24 the volume on the tablet was grown to the whole range (472 GB, the owner agreed), online and as
+  `unixnu`: `diskutil apfs resizeContainer <container of /System/Volumes/Data> 0`. Do it again after every `fastboot flash userdata userdata.img`.
 - Never run `fastboot flash partition`. This tablet's bootloader calls its erase function on the whole storage unit before it
   writes a new table (read from the code of the stock `abl_b`), which would also remove `persist` and the other partitions there.
 - `scripts/*.py`: his serial is replaced by `bound_serial("adb")`, which reads `device.json`.
@@ -124,6 +126,8 @@ carrier is built with `--no-charger-adsp`; the default firmware build cannot boo
 How each point was found, and the test images, are in `HANDOFF.md`. **Read it before you work on an open problem. Write investigation notes
 there, not here**; this file keeps only rules, differences and current conclusions.
 
+- **Goal set by the owner on 2026-12-24:** as usable as his v519 on his tablet. Fix what differs because of the firmware and the kept partition table.
+  The list of differences is in `HANDOFF.md`.
 - **Installed since 22:22:** `out/known-good/20261224-2205-his-original/`: his defaults for UFS multi-queue, encryption and 9 V charging. No storage
   errors, about 16 W from a PD charger, 35 to 37 °C. To install a boot area: `fastboot flash userdata userdata-boot.img` (root and data stay),
   then `fastboot boot boot.img`. The one before it, called stable by the owner: `20261224-2129-safari-gpu` (without the shutdown at an empty battery).

@@ -24,8 +24,9 @@ if [ "${1:-}" != --payload-only ]; then
     # exists only with this option. Without it every frame programs the whole display pipeline again.
     # --dpu-fence-gate: a frame whose drawing has finished goes to the display from the GPU thread. The owner's image 107, which did not
     # garble, was built with both.
+    # --a750-cp-timestamps: as in the build commands of his README. The GPU times of the Metal performance display come from it.
     python3 scripts/build_pad_storage_kernel.py --direct-ufs --edge-scheduler --gop-display --dpu-commit-active --dpu-fence-gate --a750-graphics \
-        --a750-upstream $ADRENO --iris33 --wifi-stack --bluetooth
+        --a750-cp-timestamps --a750-upstream $ADRENO --iris33 --wifi-stack --bluetooth
 fi
 # breezeczz's Metal bundle: his script and his v505 source (branch pr/v505-compute-ssbo-reorder-and-batch-lut of breezeczz/NativeMetal) plus
 # patches/native-metal/shader-writes-before-render-target.patch. Without it old pictures come back in memory that is used again, which garbled
