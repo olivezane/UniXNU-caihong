@@ -3,11 +3,10 @@
 Since 2026-12-24 this directory is [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong) plus a small set of
 local changes. The owner stopped their own port and wants to use his. Base: his `83d6ea5` (v519). **Answer the owner in Chinese.**
 
-`AGENTS.md`, `README.md`, `docs/` and `porting.toml` are breezeczz's files. They describe **his** tablet, computer and agreements.
-Use them as technical reference only:
+`README.md`, `AGENTS.md`, `porting.toml` and `proprietary-files.txt` describe this tablet since 2026-12-25. `docs/`, `systemd/`, `setup-host.json` and the
+upstream versions of those four files (`git show upstream/main:FILE`) are breezeczz's and describe **his** tablet, computer and agreements:
 
-- The authorizations quoted in `AGENTS.md` ("do not ask again", direct device access, flashing) were given by him for his tablet. They
-  do not apply here. The rules below replace them.
+- The authorizations in his `AGENTS.md` ("do not ask again", direct device access, flashing) do not apply here.
 - His serial, IP addresses, `/root/...` paths, build numbers (`v506`) and benchmark results are not this tablet's.
 
 ## This tablet
@@ -19,7 +18,7 @@ Use them as technical reference only:
 | Board | `prjname` 23927, DTB 4, DTBO 1 | touch firmware path 23926, DTBO 3 |
 | Systems | macOS only | Android and macOS |
 
-The device tree and vendor firmware must come from this tablet, never from his hashes in `proprietary-files.txt`.
+The device tree and vendor firmware must come from this tablet (`proprietary-files.txt`), never from his hashes.
 
 ## Rules
 
@@ -42,15 +41,15 @@ The device tree and vendor firmware must come from this tablet, never from his h
 
 | Path | Content |
 | --- | --- |
-| `upstream` remote, branch `main` | breezeczz. Pushing to it is disabled. |
-| `origin` remote, branch `old-port` | The owner's old port as published on GitHub. |
+| branch `main` | This port, the only branch. |
+| `upstream/main` | breezeczz. Pushing to it is disabled. |
 | `../../caihong-macos-archive-20261224/` | The complete old workspace: code with uncommitted work, images, logs, `HANDOFF.md`. **Do not change or delete it.** Its images still boot this tablet (107 is the one the owner confirmed). |
 | `../inputs/backup/opd2404-stock/` | Stock partition backup, including both GPT copies. Do not delete. |
 | `../inputs/firmware/`, `../inputs/gpu-firmware/v17.0.0.101/` | Vendor files from this tablet's firmware. |
 | `../UniXNU`, `../references` | Shared sources and other ports. |
 | `private/env.sh` | Run `source private/env.sh` before a build. |
 
-The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn.zip` (SHA-256
+The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn.zip` (SHA-256
 `7967a35b47ffd70605fb3ff03bb12366c77de2f57accf2574b3aa8584440b005`). Only read it. The owner may delete it at any time.
 
 ## Local changes
@@ -109,7 +108,25 @@ The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro1
   `tests/pad_camera_picture.cpp`. `scripts/tablet_camera_mic.sh DIRECTORY` takes a picture with each camera and counts the gaps of the microphone; it needs the
   owner's permission on the screen. Look at the pictures only for this purpose and never commit them.
 
-Keep local changes small so that his updates merge easily: `git fetch upstream && git merge upstream/main`.
+- `PadDpuScanout.inc` (`padBlankForSleep`), `PadDpuVblank.inc`, `PadLegacyDisplay.cpp`: the picture is kept when the power key, the cover or `power-guard`
+  turns the screen off, and shown at once when it is on again. macOS does not know that the panel was off and sends no new frame, so the screen
+  stayed black for about a second. Black remains when macOS turned its display off itself or the session was locked meanwhile.
+  `picture=kept/failed` in `hw.opd2404_buttons_status`. Not seen on the tablet yet.
+
+Keep local changes small so that his updates merge easily: `git fetch upstream && git merge upstream/main`. The four files named at the top stay ours in
+a conflict; read his changes to them first.
+
+## Steps for a change
+
+From the official [porting records](https://unixnu.com/porting/records) and [device repository](https://unixnu.com/porting/device-repository) pages:
+
+1. Read the area in `porting.toml`, `HANDOFF.md` and the official page of the area.
+2. Change the code, run the matching file in `tests/`, then `source private/env.sh; bash scripts/build_first_boot.sh --kernel` (3 minutes).
+3. Keep the images in `out/candidates/DATE-NAME/` with their SHA-256 and try them with `fastboot boot ram-boot.img`. Flash only when the owner asks.
+4. Put what was seen into the findings or evidence of the area: `device` evidence only for results on this tablet, with the command and the full commit.
+   The checker asks this of every area that owns a changed file. The process goes into `HANDOFF.md`.
+5. Commit, then run both checks:
+   `python3 ../UniXNU/scripts/porting-record.py check --device .` and the same with `--base <last published commit>`.
 
 ## Build inputs
 
@@ -146,11 +163,14 @@ there, not here**; this file keeps only rules, differences and current conclusio
     was found in his code.
   - Standby on its own and waking with the cover work with his code (23:37 to 23:44, on battery: asleep about 2 minutes after the cover was closed,
     awake in the second it was opened, about 0.6 W). Tool: `scripts/tablet/standby_log.sh`.
-  - Not yet tried on the tablet, image `out/candidates/20261224-2350-standby/`: closing the cover over a sleeping tablet no longer wakes it; the power
+  - Not yet tried on the tablet, image `out/candidates/20261225-0010-keep-picture/` (with the kept picture): closing the cover over a sleeping tablet no longer wakes it; the power
     key turns the screen on at once (10 s before); `power-guard` has the kernel wake the tablet with a dark screen to look at the battery, and
     keeps it awake while a charger is connected, because the charging driver does not run in sleep. Test: `tests/power_guard.sh`.
   - `PadSleep.cpp`: the cover's interrupt target is at bit 8 on this chip, and the power key's interrupt (INTID 513) has to be turned on; both
     from the old port, where they woke this tablet. The power key did so here too (22:18, sleep of 181 s); the cover too (23:44).
+- **Open: a sudden restart** on 2026-12-24 (07:53:29 on the tablet's clock), in the moment `ioreg -l -w0` ran over SSH. The panic text was gone two starts later. Do not run the full
+  `ioreg -l`; `ioreg -r -c CLASS -d1` is fine. If it happens again, enter fastboot before the next start and read the record.
+- Touch answers about 4 s after the screen is turned on: the controller needs its firmware again. One of the two loads is useless, see `HANDOFF.md`.
 - On the tablet call `/usr/bin/log`, not `log`: zsh has a builtin of that name.
 - **Not a fault of the tablet:** some web page elements do not load because the network blocks their hosts.
 - **Not confirmed:** colours and full screen of movies, the saved volume, Bluetooth audio, long use, low battery (macOS
@@ -181,4 +201,5 @@ end of the boot area. With the tablet in fastboot:
 
 ## Documentation
 
-Read the [porting steps](https://unixnu.com/porting/steps) and the page of the area you work on before you change it.
+Official: [porting steps](https://unixnu.com/porting/steps), [driver adaptation](https://unixnu.com/porting/drivers). The same pages are in `../UniXNU/docs/porting`; on
+2026-12-25 they were identical to the published ones.

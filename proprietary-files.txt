@@ -1,34 +1,36 @@
-# Private stock inputs from this OPD2404, active slot a. Do not redistribute.
-# UEFI build: BOOT.MXF.2.1-01933-LANAI-1.78403.39
-# /dev/block/by-name/uefi_a (5242880 bytes)
+# Firmware inputs of this OPD2404: Android 17, 17.0.0.101(CN01), slot B. Private, never commit or redistribute them.
+# Paths on the left are relative to the parent of this repository. The build checks the hashes where it uses the files.
+#
+# UEFI firmware: partition uefi_a, as read from this tablet
+# inputs/firmware/stock/uefi_a.img  5242880
 # sha256 48d9af01ab249c2b366996432f758a1b4444bdd1cbe2fa4c50a989db0f70a1bb
-# Selected EFI sections, GUIDs and hashes: evidence/firmware-inputs.json
-# DTB selection and hashes: evidence/stock-boot-inputs.json, evidence/firmware-dtb.json
-# Import with scripts/import_pad_firmware.py; preserve each original payload.
-# NT36532 firmware embedded in this tablet's original enabled FDT node:
-# /soc/qcom,qupv3_1_geni_se@ac0000/spi@a90000/nt36532@0:firmware-data-0
-# 249856 bytes; sha256 fc6f5124d7f571f1090731b77fff0dcaf0abacbc2249b0dfa4891578919b1788
-# scripts/prepare_pad_touch_inputs.py extracts it to the ignored firmware cache.
-# Normal Android touchscreen firmware selected after the early FDT fallback:
-# /odm/firmware/tp/23926/FW_NT36532_HUAXING.img (250064 bytes)
-# sha256 3e7ce017a2f8353f212a380eaa5d072135ba4e54a6690686a9aa3f7d37a751e1
-# Local input .cache/firmware/novatek/opd2404-huaxing-nt36532.img
-# Package and controller payload digests are recorded in evidence/opd2404-touch-transport.json.
-# The captured live and selected DTB/DTBO composition contain identical bytes.
-
-# Adreno750v2 firmware from the bound OPD2404. The captures stay in out/gpu-a750-inputs.
-# scripts/prepare_pad_a750_inputs.py checks these files against the tablet's SHA-256 readback.
-# /vendor/firmware/gen70900_aqe.fw (33176 bytes)
-# sha256 25237c161d727b8ea92b4beb837a31651b44ea78bfc34d95672af8f346a45825
-# /vendor/firmware/gen70900_sqe.fw (85364 bytes)
-# sha256 f756bafe5f69a87161c7c53385386374a791861a574c244e845baba677993842
-# /vendor/firmware/gmu_gen70900.bin (78588 bytes)
-# sha256 9685f62c42543befcaee68d25355e16bf55cdb0d573bddcc9f6633f59eec3f72
-# /vendor/firmware/gen70900_zap.mbn (12088 bytes)
-# sha256 58cecde3fc126ed4ee6c4874ff84bb514854ced2807118ea4ccb452e77db13fb
-# /vendor_dlkm/lib/modules/msm_kgsl.ko (3300176 bytes)
-# sha256 8f7869de784e2a5fe0f07567171b81f278e5fc5a7d7502ae3f90356050dc03ec
-
-# Video (IRIS33, extracted from this tablet by serial).
-# /vendor/firmware/vpu33_4v.mbn (2339528 bytes)
-# sha256 87d9f9eb6b0ec74815f89aba9050b4be33de713416e8ce136e733e17b2cc18c6
+#   Import: scripts/import_pad_firmware.py. Extracted sections and hashes: evidence/firmware-inputs.json (local).
+# Device tree: record 4 of vendor_boot_b with record 1 of dtbo_b
+# vendor_boot_b  sha256 e07cd46b0221c88c5a667988fc6ed578b66989a35bcc0f05d74293e1bb4047be
+# inputs/firmware/stock/dtbo_b.img  25165824
+# sha256 4f5b2d063fe34fc13fbb7eb594127e29f345ea48ca84954c9a36b0ff62579956
+#
+# Touch: /odm/firmware/tp/23926/FW_NT36532_HUAXING.img  250064, version byte 0x1d
+# sha256 d7e5b8f01e8fa842482b685a79a90d7b3cb1e362b72a2a41ac80e483aa9b4229
+#   Local: .cache/firmware/novatek/stock-odm-FW_NT36532_HUAXING.img
+# Panel colours: vendor /etc/display
+# inputs/firmware/display/qdcm_calib_data_Dual_dsi_csot_nt36532_video_mode_panel_with_DSC.json  5682998
+# sha256 84f85332e6518eab67801cbe09e1b5129e612d012ce6f4d6d3bfbfac9ecbfc41
+#
+# GPU: /vendor/firmware, local inputs/gpu-firmware/v17.0.0.101/
+# gen70900_sqe.fw    85364  sha256 f756bafe5f69a87161c7c53385386374a791861a574c244e845baba677993842
+# gen70900_aqe.fw    33176  sha256 25237c161d727b8ea92b4beb837a31651b44ea78bfc34d95672af8f346a45825
+# gmu_gen70900.bin   78588  sha256 9685f62c42543befcaee68d25355e16bf55cdb0d573bddcc9f6633f59eec3f72
+# gen70900_zap.mbn   12088  sha256 249bf5476f0ba8ec3b3cff49d9e5b8c2bec6fdf660926485737413da3e15fadf
+# msm_kgsl.ko      3300208  sha256 c92bd009319977c8f10db83de5d850099d4fc44262531a7074d0ee504c76b5ac
+# Video: /vendor/firmware/vpu33_4v.mbn, local inputs/firmware/video/  2339528
+# sha256 2e65c42b2d5f0ee805c6271de42e4f924756814bb640ee6e94ec15b57a5109e5
+#
+# Wi-Fi: amss20.bin of the kiwi firmware, local inputs/firmware/wifi/stock/kiwi_amss20-17.0.0.101.bin  6352960
+# sha256 4d8b34c21ceef08924989b07227a73e345befcae871f876e492a5676481ecdbf
+# Bluetooth: bluetooth partition, local inputs/firmware/bluetooth/
+# hmtbtfw20.tlv     280628  sha256 7ea1255774e940be52ec2519e54ee2c94dfaaae5e4c3c417cd4eed0bd439c868
+# hmtnv20.bin         9480  sha256 5f96f5d9aeeab63a3e4209961ae017b66d555e22e1eedb510c9727f587bb26f2
+# Amplifiers: local inputs/firmware/audio/aw882xx_acf.bin  4976
+# sha256 59e827e0048b1fffb77cf4361d3ab1315ba23957298f6fa8d79f84d8e669d7bf
+# Audio DSP: read from modem_b of the tablet at every start, never stored here.
