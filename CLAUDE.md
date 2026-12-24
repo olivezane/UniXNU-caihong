@@ -124,10 +124,9 @@ carrier is built with `--no-charger-adsp`; the default firmware build cannot boo
 How each point was found, and the test images, are in `HANDOFF.md`. **Read it before you work on an open problem. Write investigation notes
 there, not here**; this file keeps only rules, differences and current conclusions.
 
-- **Installed since 21:36:** `out/known-good/20261224-2129-safari-gpu/`, called stable by the owner. To install a boot area:
-  `fastboot flash userdata userdata-boot.img` (root and data stay), then `fastboot boot boot.img`.
-  - Its `remote-login.sh` deletes `package/power-guard/` at every start (a leftover of ours). So it does **not** shut down at an empty battery,
-    does not turn the screen off when idle, and macOS's own idle sleep, if it comes, uses the deepest state. Fixed in the source after it.
+- **Installed since 22:22:** `out/known-good/20261224-2205-his-original/`: his defaults for UFS multi-queue, encryption and 9 V charging. No storage
+  errors, about 16 W from a PD charger, 35 to 37 °C. To install a boot area: `fastboot flash userdata userdata-boot.img` (root and data stay),
+  then `fastboot boot boot.img`. The one before it, called stable by the owner: `20261224-2129-safari-gpu` (without the shutdown at an empty battery).
 - **Works, seen by the owner:** desktop, touch, Wi-Fi, battery level, 5 V charging, speakers, Bluetooth (kind of device not said), screen
   off and on with the power key, web video, window buttons, the control bar of bilibili movies in Safari.
 - Tests for the last two: `scripts/tablet_heap_check.sh`; `scripts/tablet_web_probe.sh` (a page in a window of its own, what WebKit draws and what
@@ -139,8 +138,6 @@ there, not here**; this file keeps only rules, differences and current conclusio
     was found in his code.
   - `PadSleep.cpp`: the cover's interrupt target is at bit 8 on this chip, and the power key's interrupt (INTID 513) has to be turned on; both
     from the old port, where they woke this tablet. The power key did so here too (22:18, sleep of 181 s); the cover is not tried.
-- **In test, started from memory at 22:09, not flashed:** `out/candidates/20261224-2205-his-original/`: his defaults for UFS multi-queue, encryption
-  and 9 V charging. No storage errors, about 16 W from a PD charger, 35 to 37 °C. Results in `HANDOFF.md`.
 - On the tablet call `/usr/bin/log`, not `log`: zsh has a builtin of that name.
 - **Not a fault of the tablet:** some web page elements do not load because the network blocks their hosts.
 - **Not confirmed:** colours and full screen of movies, the saved volume, Bluetooth audio, long use, low battery (macOS
