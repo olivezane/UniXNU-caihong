@@ -1,0 +1,172 @@
+# OPD2404: breezeczz's port, adapted to the owner's tablet
+
+Since 2026-12-24 this directory is [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong) plus a small set of
+local changes. The owner stopped their own port and wants to use his. Base: his `83d6ea5` (v519). **Answer the owner in Chinese.**
+
+`AGENTS.md`, `README.md`, `docs/` and `porting.toml` are breezeczz's files. They describe **his** tablet, computer and agreements.
+Use them as technical reference only:
+
+- The authorizations quoted in `AGENTS.md` ("do not ask again", direct device access, flashing) were given by him for his tablet. They
+  do not apply here. The rules below replace them.
+- His serial, IP addresses, `/root/...` paths, build numbers (`v506`) and benchmark results are not this tablet's.
+
+## This tablet
+
+| Item | Here | breezeczz |
+| --- | --- | --- |
+| Android firmware | `OPD2404_17.0.0.101(CN01)`, Android 17 | older |
+| Active slot | `_b` | `_a` |
+| Board | `prjname` 23927, DTB 4, DTBO 1 | touch firmware path 23926, DTBO 3 |
+| Systems | macOS only | Android and macOS |
+
+The device tree and vendor firmware must come from this tablet, never from his hashes in `proprietary-files.txt`.
+
+## Rules
+
+- **Ask the owner, and wait for a clear yes, before** you write the partition table, erase or flash `userdata`, flash any other
+  partition, or change charging. Say what is lost and whether it can be undone. `userdata` holds the owner's current macOS data.
+- Start images with `fastboot boot`. To try a new build, use `out/first-boot/ram-boot.img`: it carries the kernel and add-ons itself, so
+  nothing is flashed. Flash the boot area only when the owner asks for it.
+- His UFS multi-queue (`opd2404-ufs-mcq`) and inline encryption (`opd2404-ufs-ice`) are **on by default** and can damage data if they
+  misbehave on this board. Start with both set to 0 and ask the owner before enabling them.
+- `scripts/pad_remote_boot.*`, `scripts/install_pad_ufs.py` and `scripts/prepare_pad_ufs_gpt.py` expect his Android, slot A and
+  partition offsets. Do not run them on this tablet.
+- `device.json` holds the real serial. It is tracked upstream, so it is marked `skip-worktree` here. Never commit it. `origin` is a
+  public repository.
+- Do not mark anything as verified on hardware, and do not write a record that claims it, unless it was observed on this tablet.
+- Commit or push only when the owner asks.
+
+## Layout
+
+| Path | Content |
+| --- | --- |
+| `upstream` remote, branch `main` | breezeczz. Pushing to it is disabled. |
+| `origin` remote, branch `old-port` | The owner's old port as published on GitHub. |
+| `../../caihong-macos-archive-20261224/` | The complete old workspace: code with uncommitted work, images, logs, `HANDOFF.md`. **Do not change or delete it.** Its images still boot this tablet (107 is the one the owner confirmed). |
+| `../inputs/backup/opd2404-stock/` | Stock partition backup, including both GPT copies. Do not delete. |
+| `../inputs/firmware/`, `../inputs/gpu-firmware/v17.0.0.101/` | Vendor files from this tablet's firmware. |
+| `../UniXNU`, `../references` | Shared sources and other ports. |
+| `private/env.sh` | Run `source private/env.sh` before a build. |
+
+The stock OTA package is `/home/wuming/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn.zip` (SHA-256
+`7967a35b47ffd70605fb3ff03bb12366c77de2f57accf2574b3aa8584440b005`). Only read it. The owner may delete it at any time.
+
+## Local changes
+
+- **No partition table change.** The owner rejected his `unixnu-boot`, `unixnu-root` and `unixnu-data` partitions. All three live
+  in the stock `userdata` at fixed offsets: boot at 0, root at 1 GiB, data at 18 GiB.
+  - `build_pad_source_storage.py`: the kernel cuts `userdata` into these ranges.
+  - `PadProbeResetDxe.c`: the firmware accepts the stock `userdata` entry (number 14) as the boot volume.
+  - `scripts/build_userdata_image.py`: joins the three images into one sparse image.
+- Never run `fastboot flash partition`. This tablet's bootloader calls its erase function on the whole storage unit before it
+  writes a new table (read from the code of the stock `abl_b`), which would also remove `persist` and the other partitions there.
+- `scripts/*.py`: his serial is replaced by `bound_serial("adb")`, which reads `device.json`.
+- `scripts/build_first_boot.sh`: builds everything for the first boot. `--kernel-arg` and `--edge-scheduler` were added to
+  `build_pad_storage_payload.py` for it, and `build_pad_display.py` supplies stand-ins for the modules that build leaves out.
+- `PadPmicGlink.cpp`: charges at 5 V with its temperature, voltage and current limits; the charge pump is left untouched and USB power
+  output is off. `opd2404-fastchg=2` adds 9 V and the charge pump (ask the owner first), `0` drops the limits, so do not use it.
+- `PadAdsp.cpp`, `PadAdspFirmware.*`: from the old port. They start the audio DSP, which battery level, charging and speakers need, with
+  the firmware read from the tablet's own `modem_b`.
+- `scripts/build_ram_boot.py`, `PAD_RAM_PAYLOAD`, `PadInitrdDxe.c`: the image for a start without flashing. Header version 3.
+- `PadAudioPlugIn.c`: volume range -63.5 dB instead of -36 dB and half level at first; the owner found his too loud and this one right.
+- `board.toml`: `-v` and `vc-text=1` removed. They slowed the boot of this tablet to minutes.
+- **Do not break what the old port had working.** breezeczz's project stays the base, and the owner allows parts of the old port (said on
+  2026-12-24). What they reject is new faults, above all in things that already worked. Before you add or remove a local change, look in the
+  archive's `HANDOFF.md` for whether the owner had confirmed it there. What was removed is listed in `HANDOFF.md`.
+- Metal bundle: breezeczz's (his script, his v505 source `1328cea` in `.cache/pad-metal-linux/native-metal`), as the owner asked on 2026-12-24, with
+  `patches/native-metal/shader-writes-before-render-target.patch`, `patches/mesa/opd2404-a7xx-ir3-quirks.patch` and
+  `patches/native-metal/caihong-cache-revision.patch`. Drop the first patch when the driver has the fix. To try a new driver without a restart:
+  `HEAP_CHECK_DRIVER` in `scripts/tablet_heap_check.sh`.
+- `patches/xnu/upstream-macos-gpu-bundles-sandbox-map.patch`: official UniXNU patch (2026-12-21), unchanged. Our UniXNU is older than it. Apple's sandbox
+  rules do not let `com.apple.WebKit.GPU` load a driver from `/Library/GPUBundles`, so Safari drew without the GPU. The patch skips that one check
+  for the driver's own protected files; the code signature is still checked. Off with `gpu-bundle-mmap=0`. Drop it when `sources/UniXNU` has it.
+- Taken from the old port on 2026-12-24 (list with reasons in `HANDOFF.md`): power votes that free their slot, two `patches/iris33/` fixes,
+  no volume keys while power is held, the Bluetooth keyboard link, pointer at other resolutions, calm automatic refresh rate, both panel
+  halves changed in one frame, camera colours and port power, `package/power-guard/` (shuts down at an empty battery, screen off when idle),
+  Its USB host work was left out: his v519 has one that worked on his tablet. Here it gives no 5 V to devices
+  (`hw.opd2404_usb_otg` is 0; ask the owner before turning it on).
+- `patches/adreno740/ifpc-off-before-context-switch.patch`: official Adreno740 `7bc4d61`, applied by `build_first_boot.sh`. Drop it when the
+  driver version moves past that commit.
+- `PadUfsBootTrace.inc`: his restart of the tablet after 60 s without Wi-Fi is off (`resetWithoutWifi`).
+- Panel colour data (`PadDpuColor.inc` needs it) comes from this tablet's `vendor.img`: `../inputs/firmware/display/`. Never commit it.
+- Never wait with interrupts off: this kernel panics after 500 us of it (the old port had that check switched off on its command line).
+- `build_first_boot.sh` ends with his `stage_pad_dualmode.py` (keyboard cover service, NVRAM size, the policy of a Mac for programs).
+- `package/remote-login/`, `scripts/tablet_ssh.sh`: SSH with the key `.cache/ssh/tablet` only (never commit it). Works when the tablet and
+  the computer reach each other on the network.
+- `PadTouchGpio.inc`: accepts this tablet's touch firmware (0x1d, his is 0x1e). `evidence/opd2404-touch-transport.json` names the file.
+- `scripts/pad_reader.py`: reads the boot record over USB, see below.
+- Movies in web pages. WindowServer gives a movie to the display as a layer of its own and resends a refused frame forever, so one refused
+  layer froze the whole screen:
+  - `PadDpuPlanes.h` (`fitVideo`), `PadDpuVideo.inc`: accept the software decoder's surfaces, whose plane sizes overlap, and odd crops.
+    Movies may be enlarged 8 times (4 before), enough for 360p on the whole screen.
+  - `PadDpuScanout.inc`: a movie layer that still cannot be shown is left out (black area) instead of refusing the frame. The boot record
+    line `video-layer` counts these and gives the reason. The same goes for a movie turned in a way the display cannot do.
+  - `build_pad_wifi_addon.py --video-firmware`: puts the tablet's `vpu33_4v.mbn` into the image. Without it every hardware decode fails
+    (`fw_rc=-2` in the record; `rpmh=7` there is normal).
+- `PadAudioPlugIn.c` also keeps the volume over a restart.
+
+Keep local changes small so that his updates merge easily: `git fetch upstream && git merge upstream/main`.
+
+## Build inputs
+
+He does not publish his base images or source versions. These versions accept all of his edits:
+
+| Source | Version |
+| --- | --- |
+| `sources/UniXNU` | `429d337c` (own clone; the shared `../UniXNU` is newer and does not fit) |
+| `sources/UniXNU-sheng` | `cf36bb5d`, with its pinned submodules |
+| Adreno740 | `0bd6c5e` (`2962e28`, named in his `porting.toml`, is too old) |
+
+Files for the tablet: `out/first-boot/carrier/boot.img` (`fastboot boot`) and `out/first-boot/userdata.img`
+(`fastboot flash userdata`, erases all macOS data on the tablet). They belong together. The
+carrier is built with `--no-charger-adsp`; the default firmware build cannot boot from internal storage.
+
+## State on the tablet (2026-12-24)
+
+How each point was found, and the test images, are in `HANDOFF.md`. **Read it before you work on an open problem. Write investigation notes
+there, not here**; this file keeps only rules, differences and current conclusions.
+
+- **Installed since 17:03:** `out/known-good/20261224-1657-video/`. To install a boot area: `fastboot flash userdata userdata-boot.img`
+  (root and data stay), then `fastboot boot boot.img`.
+- **Works, seen by the owner:** desktop, touch, Wi-Fi, battery level, 5 V charging, speakers, Bluetooth (kind of device not said), screen
+  off and on with the power key, web video. Desktop widgets work with the newer image, not with the installed one.
+- **In test, started from memory at 21:30, not flashed:** `out/candidates/20261224-2129-safari-gpu/`: breezeczz's Metal bundle with the fix below, and the sandbox patch for Safari.
+  `20261224-2108-heapfix` before it (Metal bundle of image 107 with the fix) runs well. The test list is in `HANDOFF.md`.
+- **Fixed, confirmed by the owner:** the three window buttons no longer garble while they grow under a finger (`20261224-2108-heapfix`). Old pictures
+  came back in memory that Metal uses again; `scripts/tablet_heap_check.sh` tests it. Test touch with a finger, not with mouse events: the owner has no
+  mouse or keyboard, and macOS enlarges controls only for touch.
+- **Incomplete control bar of bilibili movies in Safari:** WebKit's drawing process had no GPU (see the sandbox patch above), and in that state several
+  translucent groups in one drawing are lost. With the patch the measurements on the tablet are clean; the owner has not looked yet. `scripts/tablet_web_probe.sh` shows a page in a window of its own and fetches what WebKit draws and what
+  the screen shows; `scripts/tablet/web_layers.html` with `scripts/show_web_layers.py` reproduces the loss.
+- On the tablet call `/usr/bin/log`, not `log`: zsh has a builtin of that name.
+- Images built with `UNIXNU_PAD_SCREEN_DIAG=1` let any program read the screen and touch it: start them from memory only, never flash them.
+- **Not a fault of the tablet:** some web page elements do not load because the network blocks their hosts.
+- **Not confirmed:** colours and full screen of movies, automatic screen off, the saved volume, Bluetooth audio, long use, low battery (macOS
+  does not power off at 0 %, note from the old port).
+- Needed settings, all in `scripts/build_first_boot.sh`:
+  - `offline-key-events=1 aks=1 aks-sls=3`: his key store service. Without it widgets and the keychain fail.
+  - `acm_fastsim=1`: without it the boot stays at the Apple logo.
+  - `--dpu-scanout 2 --dpu-vblank --panel-120hz`: without them the screen goes black.
+  - `--dpu-commit-active --dpu-fence-gate`: his frame queue, and finished frames passed on from the GPU thread. Image 107 had both.
+  - The A750 Metal bundle with `--gpu-stock-dvfs`.
+- The kernel command line must stay below 1000 bytes and is nearly full: to add an argument, drop one.
+- The account is `unixnu` with the default password of the UniXNU documentation (`../UniXNU/docs/devices/index.md`). Never type it for the
+  owner; run nothing as root on the tablet without asking.
+- After the screen was off, his v519 may ask for the login password (`aks-screen-lock`, on by default).
+- A computer's USB port gives about 4 W, less than the tablet uses while it starts, so the level can fall there.
+- The system stays awake (`sleep-disabled = 1` in `board.toml`) and macOS never turns the screen off on its own (`opd2404-keepawake`);
+  `package/power-guard/` does it after the time set in System Settings, not yet seen on the tablet.
+
+## Reading a boot record
+
+The owner does not take photos of the screen. The kernel writes a record of the first 160 seconds and of the last two minutes to the
+end of the boot area. With the tablet in fastboot:
+
+- `python3 scripts/pad_reader.py start` starts the stock Linux kernel from memory, with all storage read-only, and connects by USB in about 8 s.
+- `... trace DIRECTORY` saves the record, `... run 'COMMAND'` runs a shell command, `... fastboot` returns the tablet to fastboot.
+- `... build --ndk DIR --busybox FILE` builds `out/pad-reader/boot.img`. It contains vendor files: never commit it. It must stay header
+  version 3: with version 4 the bootloader takes the ramdisk of `init_boot` instead.
+
+## Documentation
+
+Read the [porting steps](https://unixnu.com/porting/steps) and the page of the area you work on before you change it.
