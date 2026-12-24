@@ -129,10 +129,10 @@ there, not here**; this file keeps only rules, differences and current conclusio
 
 - **Goal set by the owner on 2026-12-24:** as usable as his v519 on his tablet. Fix what differs because of the firmware and the kept partition table.
   The list of differences is in `HANDOFF.md`.
-- **Installed since 22:22:** `out/known-good/20261224-2205-his-original/`: his defaults for UFS multi-queue, encryption and 9 V charging. No storage
-  errors, about 16 W from a PD charger, 35 to 37 °C. To install a boot area: `fastboot flash userdata userdata-boot.img` (root and data stay),
-  then `fastboot boot boot.img`. The one before it, called stable by the owner: `20261224-2129-safari-gpu` (without the shutdown at an empty battery).
-- **Works, seen by the owner:** desktop, touch, Wi-Fi, battery level, 5 V charging, speakers, Bluetooth (kind of device not said), screen
+- **Installed since 23:00:** `out/known-good/20261224-2250-keyboard-camera/`: his defaults for UFS multi-queue, encryption, 9 V charging and USB power, plus
+  the magnetic keyboard, camera and microphone fixes. To install a boot area: `fastboot flash userdata userdata-boot.img` (root and data stay),
+  then `fastboot boot boot.img`. Earlier ones, kept to go back: `20261224-2205-his-original`, `20261224-2129-safari-gpu`.
+- **Works, seen by the owner:** magnetic keyboard, USB devices, charging after them, microphone, desktop, touch, Wi-Fi, battery level, 5 V charging, speakers, Bluetooth (kind of device not said), screen
   off and on with the power key, web video, window buttons, the control bar of bilibili movies in Safari.
 - Tests for the last two: `scripts/tablet_heap_check.sh`; `scripts/tablet_web_probe.sh` (a page in a window of its own, what WebKit draws and what
   the screen shows) and `scripts/tablet/web_layers.html` with `scripts/show_web_layers.py`. Test touch with a finger, not with mouse events:
