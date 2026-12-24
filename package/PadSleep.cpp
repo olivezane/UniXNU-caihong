@@ -57,6 +57,12 @@ extern "C" void opd2404_bcast_sleep_disarm(void) __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_deep_sleep_cold __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_deep_sleep_warm __attribute__((weak_import));
 extern "C" volatile int32_t  armcpu_deep_sleep_last_rc __attribute__((weak_import));
+extern "C" volatile uint32_t armcpu_deep_sleep_enabled __attribute__((weak_import));
+extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+extern "C" IOReturn armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
+extern "C" int opd2404_power_button_irq_arm(void) __attribute__((weak_import));
+extern "C" void opd2404_power_button_irq_clear(void) __attribute__((weak_import));
+extern "C" void opd2404_power_button_swallow(void) __attribute__((weak_import));
 
 namespace {
 
@@ -80,8 +86,9 @@ constexpr uint32_t kIntrPolHigh    = 1U << 1;
 constexpr uint32_t kIntrDetectMask = 3U << 2;
 constexpr uint32_t kIntrDetectDual = 3U << 2; // dual-edge (triggers on both lid open and close)
 constexpr uint32_t kIntrRawStatus  = 1U << 4;
-constexpr uint32_t kIntrTargetMask = 7U << 5;
-constexpr uint32_t kIntrTargetApps = 3U << 5; // APSS summary
+// From bit 8 on this chip (Linux pinctrl-sm8650.c; bits 6 and 7 are the wake-up bits). With bit 5 the cover never interrupted here.
+constexpr uint32_t kIntrTargetMask = 7U << 8;
+constexpr uint32_t kIntrTargetApps = 3U << 8; // APSS summary
 
 constexpr IOOptionBits kWakeEventSource = 0x1U; // kIOPMWakeEventSource
 
@@ -113,6 +120,8 @@ volatile uint32_t gTickCount = 0;
 volatile uint32_t gSystemSleeping = 0;
 volatile bool     gDisplayWasAwake = false;
 volatile int32_t  gLastRpmhTcsCmds = 0;
+volatile int32_t  gButtonIrqRc = 1;    // 0: the power key raises INTID 513
+volatile uint32_t gButtonIrqs = 0;
 uint32_t gPdcVer = 0;
 uint32_t gPdcEn0 = 0;
 
@@ -135,13 +144,20 @@ inline uint32_t readHallRaw()
     return gTlmm ? (*tlmmReg(kHallGpio, kRegIo) & 1U) : 1U;
 }
 
+// The votes that take the main supply away are written only when the deep state may be entered (deep-sleep, hw.opd2404_sleep_deep).
+inline bool deepAllowed()
+{
+    return !&armcpu_deep_sleep_enabled || __atomic_load_n(&armcpu_deep_sleep_enabled, __ATOMIC_ACQUIRE) != 0U;
+}
+
 void sleepPrepare()
 {
     __atomic_store_n(&gWakeSource, kWakeNone, __ATOMIC_RELEASE);
+    if (gButtonIrqRc == 0) opd2404_power_button_irq_clear();
     if (&opd2404_wdt_sleep_prepare) {
         opd2404_wdt_sleep_prepare();
     }
-    if (&opd2404_rpmh_program_sleep_wake) {
+    if (deepAllowed() && &opd2404_rpmh_program_sleep_wake) {
         __atomic_store_n(&gLastRpmhTcsCmds, opd2404_rpmh_program_sleep_wake(true), __ATOMIC_RELEASE);
     }
     if (gTlmm) {
@@ -185,6 +201,8 @@ int sleepShouldWake(uint32_t intid)
         return 0;
     }
     if (intid == kSpmiPeriphIntid) {
+        __atomic_fetch_add(&gButtonIrqs, 1U, __ATOMIC_RELAXED);
+        if (gButtonIrqRc == 0) opd2404_power_button_irq_clear();
         if (&opd2404_power_button_pressed_raw && opd2404_power_button_pressed_raw() != 0) {
             __atomic_store_n(&gWakeSource, kWakePower, __ATOMIC_RELEASE);
             return 1;
@@ -220,7 +238,11 @@ void sleepRestore()
     }
     const int32_t src = __atomic_load_n(&gWakeSource, __ATOMIC_ACQUIRE);
     if (src == kWakeHall) __atomic_fetch_add(&gHallWakes, 1U, __ATOMIC_RELAXED);
-    if (src == kWakePower) __atomic_fetch_add(&gPowerWakes, 1U, __ATOMIC_RELAXED);
+    if (src == kWakePower) {
+        __atomic_fetch_add(&gPowerWakes, 1U, __ATOMIC_RELAXED);
+        // The press that woke the tablet must not turn the screen off again.
+        if (&opd2404_power_button_swallow) opd2404_power_button_swallow();
+    }
 }
 
 void sleepTick()
@@ -229,7 +251,7 @@ void sleepTick()
     if (&opd2404_wdt_sleep_tick) {
         opd2404_wdt_sleep_tick();
     }
-    if (&opd2404_rpmh_program_sleep_wake) {
+    if (deepAllowed() && &opd2404_rpmh_program_sleep_wake) {
         __atomic_store_n(&gLastRpmhTcsCmds, opd2404_rpmh_program_sleep_wake(true), __ATOMIC_RELEASE);
     }
 }
@@ -258,6 +280,7 @@ IOReturn sleepWakeInterest(void *, void *, natural_t message, IOService *, void 
         if (gDisplayWasAwake && &opd2404_display_sleep_request) {
             opd2404_display_sleep_request(true);
         }
+        if (gButtonIrqRc == 0) (void)armcpu_spi_mask(kSpmiPeriphIntid, false);
         break;
     case kIOMessageSystemWillNotSleep:
         __atomic_store_n(&gSystemSleeping, 0U, __ATOMIC_RELEASE);
@@ -289,6 +312,8 @@ IOReturn sleepWakeInterest(void *, void *, natural_t message, IOService *, void 
         if (&opd2404_cpu_idle_set_sleep_pause) {
             opd2404_cpu_idle_set_sleep_pause(false);
         }
+        // Woken by the timer from a sleep that began in the dark (power-guard looks at the battery): the screen stays off.
+        if (__atomic_load_n(&gWakeSource, __ATOMIC_ACQUIRE) == kWakeNone && !gDisplayWasAwake) break;
         if (&opd2404_display_sleep_request && (!&opd2404_gop_asleep || opd2404_gop_asleep())) {
             opd2404_display_sleep_request(false);
         }
@@ -303,6 +328,31 @@ IOReturn sleepWakeInterest(void *, void *, natural_t message, IOService *, void 
         break;
     }
     return kIOReturnSuccess;
+}
+
+// ArmCpu keeps only those wake lines on during the sleep that were on before, and nothing else uses the power key's. Awake it is not
+// expected: the handler turns it off, and the next sleep turns it on again. A press while the system is going to sleep only counts.
+void buttonAwake(void *)
+{
+    static uint32_t taken;
+    opd2404_power_button_irq_clear();
+    if (__atomic_load_n(&gSystemSleeping, __ATOMIC_ACQUIRE) == 0U || ++taken > 1000U) (void)armcpu_spi_mask(kSpmiPeriphIntid, true);
+}
+
+void armButtonInterrupt()
+{
+    if (!&armcpu_spi_attach || !&armcpu_spi_mask || !&opd2404_power_button_irq_arm || !&opd2404_power_button_irq_clear) return;
+    int rc = -1;
+    for (unsigned i = 0; i < 120 && rc == -1; ++i) {
+        rc = opd2404_power_button_irq_arm(); // -1: the button driver is not up yet
+        if (rc == -1) IOSleep(250);
+    }
+    if (rc == 0) {
+        opd2404_power_button_irq_clear();
+        const IOReturn attached = armcpu_spi_attach(kSpmiPeriphIntid, false, &buttonAwake, nullptr, nullptr, nullptr);
+        if (attached != kIOReturnSuccess) rc = -100;
+    }
+    __atomic_store_n(&gButtonIrqRc, rc, __ATOMIC_RELEASE);
 }
 
 void initWorker(void *, wait_result_t)
@@ -349,6 +399,8 @@ void initWorker(void *, wait_result_t)
         thread_terminate(current_thread());
         return;
     }
+
+    armButtonInterrupt();
 
     IONotifier *notifier = nullptr;
     for (unsigned i = 0; i <= 240 && !notifier; ++i) {
@@ -466,7 +518,7 @@ extern "C" unsigned opd2404_sleep_report(char *out, size_t size)
     const int n = snprintf(out, size,
         "OPD2404 sleep: stage=%d reg_rc=%d armcpu_en=%u pmrd_disabled=%u wake_after_s=%u "
         "will_sleep=%u has_woken=%u prep=%u hall_wakes=%u pwr_wakes=%u spur_hall=%u ticks=%u "
-        "rpmh_tcs=%d pdc=(ver=0x%x,en0=0x%x)\n"
+        "rpmh_tcs=%d button_irq=%d/%u deep_on=%u pdc=(ver=0x%x,en0=0x%x)\n"
         "  armcpu: phase=%u entries=%u asleep_ms=%llu last_intid=%u last_reason=%u "
         "spurious=%u masked=%u ticks=%u unarmed=%u cpu_off_fail=%u "
         "deep=(cold=%u,warm=%u,rc=%d)\n"
@@ -484,6 +536,8 @@ extern "C" unsigned opd2404_sleep_report(char *out, size_t size)
         __atomic_load_n(&gSpuriousHall, __ATOMIC_RELAXED),
         __atomic_load_n(&gTickCount, __ATOMIC_RELAXED),
         __atomic_load_n(&gLastRpmhTcsCmds, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&gButtonIrqRc, __ATOMIC_ACQUIRE), __atomic_load_n(&gButtonIrqs, __ATOMIC_RELAXED),
+        deepAllowed() ? 1U : 0U,
         gPdcVer, gPdcEn0,
         phase, entries, static_cast<unsigned long long>(asleepMs),
         lastInt, lastReason, spurious, masked, ticks, unarmed, cpuOffFail,

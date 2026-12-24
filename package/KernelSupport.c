@@ -85,6 +85,9 @@ extern unsigned opd2404_audio_driver_report(char *, size_t) __attribute__((weak_
 extern unsigned opd2404_cpufreq_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_cpu_idle_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_sleep_report(char *, size_t) __attribute__((weak_import));
+extern int opd2404_cpu_idle_deep_get(void) __attribute__((weak_import));
+extern void opd2404_cpu_idle_deep_set(int) __attribute__((weak_import));
+extern volatile uint32_t armcpu_deep_sleep_enabled __attribute__((weak_import));
 extern int opd2404_sleep_trigger_timed(int) __attribute__((weak_import));
 extern void armcpu_sleep_set_wake_after(uint32_t) __attribute__((weak_import));
 extern uint32_t armcpu_sleep_get_wake_after(void) __attribute__((weak_import));
@@ -921,6 +924,36 @@ pad_sleep_status SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_sleep_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, pad_sleep_status, "A", "OPD2404 IOPMrootDomain platform sleep status and wake counters");
+
+// To compare both in one start; any program may set it, the only effect is power use.
+static int
+pad_cpu_idle_deep SYSCTL_HANDLER_ARGS
+{
+    if (!opd2404_cpu_idle_deep_get || !opd2404_cpu_idle_deep_set) return ENODEV;
+    int val = opd2404_cpu_idle_deep_get();
+    int err = sysctl_handle_int(oidp, &val, 0, req);
+    if (err || !req->newptr) return err;
+    if (val != 0 && val != 1) return EINVAL;
+    opd2404_cpu_idle_deep_set(val);
+    return 0;
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_cpu_idle_deep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
+    NULL, 0, pad_cpu_idle_deep, "I", "OPD2404 idle cores lose their power (0/1)");
+
+static int
+pad_sleep_deep SYSCTL_HANDLER_ARGS
+{
+    if (&armcpu_deep_sleep_enabled == NULL) return ENODEV;
+    int val = armcpu_deep_sleep_enabled ? 1 : 0;
+    int err = sysctl_handle_int(oidp, &val, 0, req);
+    if (err || !req->newptr) return err;
+    if (proc_suser(current_proc()) != 0) return EPERM;
+    if (val != 0 && val != 1) return EINVAL;
+    armcpu_deep_sleep_enabled = (uint32_t)val;
+    return 0;
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_sleep_deep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, pad_sleep_deep, "I", "OPD2404 system sleep may take the main supply away (0/1); the storage link is not stopped for it");
 
 static int
 pad_sleep_wake_after SYSCTL_HANDLER_ARGS

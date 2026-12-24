@@ -126,23 +126,28 @@ carrier is built with `--no-charger-adsp`; the default firmware build cannot boo
 How each point was found, and the test images, are in `HANDOFF.md`. **Read it before you work on an open problem. Write investigation notes
 there, not here**; this file keeps only rules, differences and current conclusions.
 
-- **Installed since 17:03:** `out/known-good/20261224-1657-video/`. To install a boot area: `fastboot flash userdata userdata-boot.img`
-  (root and data stay), then `fastboot boot boot.img`.
+- **Installed since 21:36:** `out/known-good/20261224-2129-safari-gpu/`, called stable by the owner. To install a boot area:
+  `fastboot flash userdata userdata-boot.img` (root and data stay), then `fastboot boot boot.img`.
+  - Its `remote-login.sh` deletes `package/power-guard/` at every start (a leftover of ours). So it does **not** shut down at an empty battery,
+    does not turn the screen off when idle, and macOS's own idle sleep, if it comes, uses the deepest state. Fixed in the source after it.
 - **Works, seen by the owner:** desktop, touch, Wi-Fi, battery level, 5 V charging, speakers, Bluetooth (kind of device not said), screen
-  off and on with the power key, web video. Desktop widgets work with the newer image, not with the installed one.
-- **In test, started from memory at 21:30, not flashed:** `out/candidates/20261224-2129-safari-gpu/`: breezeczz's Metal bundle with the fix below, and the sandbox patch for Safari.
-  `20261224-2108-heapfix` before it (Metal bundle of image 107 with the fix) runs well. The test list is in `HANDOFF.md`.
-- **Fixed, confirmed by the owner:** the three window buttons no longer garble while they grow under a finger (`20261224-2108-heapfix`). Old pictures
-  came back in memory that Metal uses again; `scripts/tablet_heap_check.sh` tests it. Test touch with a finger, not with mouse events: the owner has no
-  mouse or keyboard, and macOS enlarges controls only for touch.
-- **Incomplete control bar of bilibili movies in Safari:** WebKit's drawing process had no GPU (see the sandbox patch above), and in that state several
-  translucent groups in one drawing are lost. With the patch the measurements on the tablet are clean; the owner has not looked yet. `scripts/tablet_web_probe.sh` shows a page in a window of its own and fetches what WebKit draws and what
-  the screen shows; `scripts/tablet/web_layers.html` with `scripts/show_web_layers.py` reproduces the loss.
+  off and on with the power key, web video, window buttons, the control bar of bilibili movies in Safari.
+- Tests for the last two: `scripts/tablet_heap_check.sh`; `scripts/tablet_web_probe.sh` (a page in a window of its own, what WebKit draws and what
+  the screen shows) and `scripts/tablet/web_layers.html` with `scripts/show_web_layers.py`. Test touch with a finger, not with mouse events:
+  the owner has no mouse or keyboard, and macOS enlarges controls only for touch.
+- **Power** (measurements and open points in `HANDOFF.md`, tool `scripts/tablet_power.sh`):
+  - Idle cores lose their power (`opd2404-cpu-c4`, his default). `hw.opd2404_cpu_idle_deep=0/1` compares without a restart.
+  - Standby is decided by `package/power-guard/` alone: screen off for 5 minutes (`/Users/Shared/UniXNU/standby`, 0 = never), on battery, nothing
+    in use. Its log `/var/log/unixnu-power-guard.log` holds the charge before and after. The rules are tested by `tests/power_guard_standby.sh`.
+  - `deep-sleep=0`: his deepest standby takes the main supply away while the storage link still runs. Nothing in his code stops the link first.
+    **Ask the owner before `hw.opd2404_sleep_deep=1`** (root).
+  - `PadSleep.cpp`: the cover's interrupt target is at bit 8 on this chip, and the power key's interrupt (INTID 513) has to be turned on; both
+    from the old port, where they woke this tablet.
 - On the tablet call `/usr/bin/log`, not `log`: zsh has a builtin of that name.
 - Images built with `UNIXNU_PAD_SCREEN_DIAG=1` let any program read the screen and touch it: start them from memory only, never flash them.
 - **Not a fault of the tablet:** some web page elements do not load because the network blocks their hosts.
 - **Not confirmed:** colours and full screen of movies, automatic screen off, the saved volume, Bluetooth audio, long use, low battery (macOS
-  does not power off at 0 %, note from the old port).
+  does not power off at 0 %, note from the old port), standby and waking from it.
 - Needed settings, all in `scripts/build_first_boot.sh`:
   - `offline-key-events=1 aks=1 aks-sls=3`: his key store service. Without it widgets and the keychain fail.
   - `acm_fastsim=1`: without it the boot stays at the Apple logo.

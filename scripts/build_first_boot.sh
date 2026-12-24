@@ -58,8 +58,8 @@ python3 scripts/build_pad_audio_hal.py
 python3 scripts/build_pad_wifi_addon.py --firmware ../inputs/firmware/wifi --metal out/first-boot/base-addon/runtime.json --stock-amss \
     --ssh-key .cache/ssh/tablet.pub --audio-hal out/power-caihong/audio-hal --video-firmware ../inputs/firmware/video/vpu33_4v.mbn --output out/first-boot/wireless
 # Without --stay-in-macos nothing feeds the firmware's 32 second watchdog and every boot ends in a reset.
-# The queue and encryption options stay off until the owner agrees to them. The deep idle state of the cores (cpu-c4) stays off
-# until it is known whether a core in it answers the others on this tablet.
+# The queue and encryption options stay off until the owner agrees to them. deep-sleep=0: system
+# sleep keeps the main supply on, because nothing stops the storage link before it goes (hw.opd2404_sleep_deep, ask the owner first).
 # Charging: opd2404-fastchg is left at its default, 5 V with the temperature, voltage and current limits of PadPmicGlink.cpp.
 # WindowServer aborts without a Metal device. --gpu-stock-dvfs is required: without it the GPU firmware refuses the clock table.
 # offline-key-events, aks and aks-sls start his AppleKeyStoreState service (porting.toml, keystore-state). Without it every program is told
@@ -72,7 +72,7 @@ python3 scripts/build_pad_storage_payload.py --direct-ufs --edge-scheduler --cpu
     --dpu-scanout 2 --dpu-vblank --panel-120hz --touch-transport \
     --a750-graphics --gpu-stock-dvfs --a750-metal-runtime out/first-boot/wireless/build.json --wifi-pcie 4 --kernel-arg apfs-boot-shim=1 \
     --kernel-arg opd2404-ufs-mcq=0 --kernel-arg opd2404-ufs-ice=0 \
-    --kernel-arg opd2404-pencil=0 --kernel-arg opd2404-cpu-c4=0 \
+    --kernel-arg opd2404-pencil=0 --kernel-arg deep-sleep=0 \
     --kernel-arg acm_fastsim=1 --kernel-arg offline-key-events=1 --kernel-arg aks=1 --kernel-arg aks-sls=3 \
     --drop-kernel-arg serial=3 --drop-kernel-arg opd2404-a750-smmu-observe=1 \
     --drop-kernel-arg armcpu-diagnostics=1 --drop-kernel-arg opd2404-page-diag=1 --drop-kernel-arg opd2404-scanout-capture=1

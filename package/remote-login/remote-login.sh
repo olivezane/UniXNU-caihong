@@ -7,9 +7,6 @@ here=$(dirname "$0")
 etc=$root/private/etc/ssh
 label=system/com.openssh.sshd
 date
-# Earlier images left this service of theirs on the Data volume.
-launchctl bootout system/org.unixnu.power-guard 2>/dev/null
-rm -rf "$root/Library/LaunchDaemons/org.unixnu.power-guard.plist" "$root/Library/Application Support/UniXNU/PowerGuard"
 mkdir -p "$etc/sshd_config.d"
 install -o root -g wheel -m 644 "$here/sshd.conf" "$etc/sshd_config.d/010-unixnu.conf" &&
 install -o root -g wheel -m 644 "$here/authorized_keys" "$etc/unixnu_authorized_keys" || { echo "cannot install the settings"; exit 1; }
