@@ -111,7 +111,7 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
 - `PadDpuScanout.inc` (`padBlankForSleep`), `PadDpuVblank.inc`, `PadLegacyDisplay.cpp`: the picture is kept when the power key, the cover or `power-guard`
   turns the screen off, and shown at once when it is on again. macOS does not know that the panel was off and sends no new frame, so the screen
   stayed black for about a second. Black remains when macOS turned its display off itself or the session was locked meanwhile.
-  `picture=kept/failed` in `hw.opd2404_buttons_status`. Not seen on the tablet yet.
+  `picture=kept/failed` in `hw.opd2404_buttons_status`. The owner confirmed it on 2026-12-25.
 
 Keep local changes small so that his updates merge easily: `git fetch upstream && git merge upstream/main`. The four files named at the top stay ours in
 a conflict; read his changes to them first.
@@ -149,9 +149,9 @@ there, not here**; this file keeps only rules, differences and current conclusio
 
 - **Goal set by the owner on 2026-12-24:** as usable as his v519 on his tablet. Fix what differs because of the firmware and the kept partition table.
   The list of differences is in `HANDOFF.md`.
-- **Installed since 23:24:** `out/known-good/20261224-2315-photo-volume/`: his defaults for UFS multi-queue, encryption, 9 V charging and USB power, plus
-  the magnetic keyboard, camera, microphone, Photo Booth and speaker level fixes. To install a boot area: `fastboot flash userdata userdata-boot.img` (root
-  and data stay), then `fastboot boot boot.img`. Earlier ones, kept to go back: `20261224-2250-keyboard-camera`, `20261224-2205-his-original`, `20261224-2129-safari-gpu`.
+- **Installed since 2026-12-25 00:20:** `out/known-good/20261225-0010-keep-picture/`: his defaults for UFS multi-queue, encryption, 9 V charging and USB power, plus
+  the magnetic keyboard, camera, microphone, Photo Booth and speaker level fixes, the standby changes and the kept picture. To install a boot area: `fastboot flash userdata userdata-boot.img` (root
+  and data stay), then `fastboot boot boot.img`. Earlier ones, kept to go back: `20261224-2315-photo-volume`, `20261224-2250-keyboard-camera`, `20261224-2205-his-original`, `20261224-2129-safari-gpu`.
 - **Works, seen by the owner:** Photo Booth pictures, speaker level, magnetic keyboard, USB devices, charging after them, microphone, desktop, touch, Wi-Fi, battery level, 5 V charging, speakers, Bluetooth (kind of device not said), screen
   off and on with the power key, web video, window buttons, the control bar of bilibili movies in Safari.
 - Tests for the last two: `scripts/tablet_heap_check.sh`; `scripts/tablet_web_probe.sh` (a page in a window of its own, what WebKit draws and what
@@ -163,7 +163,7 @@ there, not here**; this file keeps only rules, differences and current conclusio
     was found in his code.
   - Standby on its own and waking with the cover work with his code (23:37 to 23:44, on battery: asleep about 2 minutes after the cover was closed,
     awake in the second it was opened, about 0.6 W). Tool: `scripts/tablet/standby_log.sh`.
-  - Not yet tried on the tablet, image `out/candidates/20261225-0010-keep-picture/` (with the kept picture): closing the cover over a sleeping tablet no longer wakes it; the power
+  - Installed, but not yet tried on the tablet: closing the cover over a sleeping tablet no longer wakes it; the power
     key turns the screen on at once (10 s before); `power-guard` has the kernel wake the tablet with a dark screen to look at the battery, and
     keeps it awake while a charger is connected, because the charging driver does not run in sleep. Test: `tests/power_guard.sh`.
   - `PadSleep.cpp`: the cover's interrupt target is at bit 8 on this chip, and the power key's interrupt (INTID 513) has to be turned on; both
