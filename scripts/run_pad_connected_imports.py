@@ -8,6 +8,7 @@ from desktop_phases import phase_report
 from run_pad_associated_tiles import BASE, SERIAL, comp, qualify, read, receipt_matches
 from select_pad_connected_desktop import qualify_pair
 from stage_pad_associated_animation import PROFILE
+from pad_device_identity import bound_serial
 
 
 def boot_on_saved_network(start, folder):
@@ -92,7 +93,7 @@ def main():
             raise RuntimeError('Preceding boot owner stopped before it completed the readback')
         time.sleep(20)
     boot = read(current / 'xnu/boot-trace.json')
-    if (boot['serial'] != 'e04f9d16' or boot['panic'] or boot['token'] != read(stable/'payload-build.json')['boot_trace']['token']
+    if (boot['serial'] != bound_serial('adb') or boot['panic'] or boot['token'] != read(stable/'payload-build.json')['boot_trace']['token']
             or not boot.get('desktop_scanout', {}).get('presented_after_unlock')):
         raise ValueError('Prior daily desktop readback incomplete')
     base_measure = comp.measure

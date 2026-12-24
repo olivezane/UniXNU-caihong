@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import urllib.request
+from pad_device_identity import bound_serial
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +22,7 @@ ADDRESS_FIELD = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
 
 def capture_address():
     serial = json.loads((ROOT / "device.json").read_bytes())["adb_serial"]
-    if serial != "e04f9d16":
+    if serial != bound_serial("adb"):
         raise ValueError("Bluetooth capture requires the bound OPD2404")
 
     def query(command):
@@ -225,6 +226,8 @@ def add_bluetooth_properties(data, *, encoding, use_stock_address=False):
     address = bytearray(hash_value.to_bytes(8, "little")[:6])
     address[0] = (address[0] & 0xfe) | 2
     legacy_address = bytes(address)
+    # Without an address captured from Android the one made from the chip number stays, as in the owner's old port.
+    use_stock_address = use_stock_address and ADDRESS_FILE.exists()
     if use_stock_address:
         address = stock_address()
     additions = dict(firmware_properties().values())

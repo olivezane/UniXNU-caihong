@@ -39,6 +39,8 @@ def board_objects(tree, namespace):
         "caihong-codec-fixes.patch",
         "caihong-av1-decode.patch",
         "caihong-encoder-v2.patch",
+        "caihong-decoder-capabilities.patch",
+        "caihong-message-race.patch",
     ):
         subprocess.run(
             ["patch", "--batch", "--fuzz=0", "-p1", "-i", DEVICE / "patches/iris33" / patch_name],

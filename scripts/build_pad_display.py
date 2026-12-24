@@ -662,9 +662,11 @@ def main():
         display_source = ('#define OPD2404_DIRECT_GOP 1\n#include <stdint.h>\n#include <kern/thread_call.h>\n'
                           '#include <libkern/c++/OSSerialize.h>\n'
                           f'#define PAD_DPU_COMMIT_ACTIVE {int(os.environ.get("UNIXNU_PAD_DPU_COMMIT_ACTIVE") == "1")}\n'
+                          + ('#define XNU_PAD_SCREEN_DIAG 1\n' if os.environ.get("UNIXNU_PAD_SCREEN_DIAG") == "1" else '') +
                           f'#define PAD_BACKLIGHT_PM {int(os.environ.get("UNIXNU_PAD_BACKLIGHT_PM") == "1")}\n'
                           'extern "C" bool opd2404_backlight_power(bool);\n'
                           f'#define PAD_DPU_FENCE_GATE {int(os.environ.get("UNIXNU_PAD_DPU_FENCE_GATE") == "1")}\n'
+                          'extern "C" boolean_t ml_set_interrupts_enabled(boolean_t enable);\n'
                           'extern "C" uint32_t opd2404_flip_stats[5], opd2404_pack_workers[2], opd2404_panel_mode[4];\n'
                           'extern "C" int opd2404_frame_fences(uint32_t *, uint32_t *);\n'
                           'extern "C" uint32_t opd2404_source_views[4];\n'
@@ -678,6 +680,7 @@ def main():
                           'extern "C" uint64_t opd2404_present_us[2];\n'
                           'extern "C" uint32_t opd2404_dpu_interrupts[5];\n'
                           'extern "C" uint32_t opd2404_dpu_detach_stats[52];\n'
+                          'extern "C" uint64_t opd2404_video_layer[21];\n'
                           'extern "C" int opd2404_dpu_ubwc_scanout;\n'
                           'extern "C" uint32_t opd2404_dpu_ubwc_flips;\n'
                           'extern "C" bool opd2404_query_ubwc_surface(uint64_t, uint32_t *, uint32_t *, uint32_t *, uint32_t *) __attribute__((weak_import));\n'
@@ -814,7 +817,7 @@ def main():
     original = "llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'"
     if source.count(original) != 1:
         raise SystemExit("Review the changed upstream display object recipe")
-    source = source.replace(original, "llvm = Path('/usr/lib/llvm-21/bin')")
+    source = source.replace(original, "llvm = Path('/usr/bin')")
     # The component's optional trace interface contains no GPU implementation.
     trace_headers = Path(os.environ.get("UNIXNU_PAD_ADRENO_SOURCE", DEVICE / "sources/UniXNU/drivers/Adreno740"))
     previous = os.environ.get("CPLUS_INCLUDE_PATH")
@@ -888,7 +891,9 @@ def main():
             subprocess.run(["llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
                             "--globalize-symbol=__GLOBAL__sub_I_PadAudioService.cpp", audio_svc, audio_svc_late], check=True)
             audio_drv = namespace["OUT"] / "PadAudio.o"
-            namespace["compile_cpp"](DEVICE / "package/PadAudio.cpp", audio_drv, ("-I", str(shared_power)))
+            # PadAdsp.cpp starts it once the DSP runs.
+            namespace["compile_cpp"](DEVICE / "package/PadAudio.cpp", audio_drv,
+                                     ("-I", str(shared_power), "-Dopd2404_audio_start=opd2404_audio_driver_start"))
             camera_drv = namespace["OUT"] / "PadCamera.o"
             namespace["compile_cpp"](DEVICE / "package/PadCamera.cpp", camera_drv, ("-I", str(shared_power)))
             provider_objects.extend([audio_ar, audio_aw, audio_svc_late, audio_drv, camera_drv])
@@ -914,7 +919,15 @@ def main():
             namespace["compile_cpp"](DEVICE / "package/PadChargerLink.cpp", charger, ("-I", str(shared_power)))
             provider_objects.append(charger)
             pmic = namespace["OUT"] / "PadPmicGlink.o"
-            namespace["compile_cpp"](DEVICE / "package/PadPmicGlink.cpp", pmic, ("-I", str(shared_power)))
+            namespace["compile_cpp"](DEVICE / "package/PadPmicGlink.cpp", pmic,
+                                     ("-I", str(shared_power), "-Dopd2404_charger_start=opd2404_pmic_glink_start"))
+            # The carrier for internal storage cannot start the audio DSP, which runs the battery gauge, the charger and the
+            # speakers. The kernel does it, with the firmware on this tablet's own modem partition.
+            adsp = namespace["OUT"] / "PadAdsp.o"
+            namespace["compile_cpp"](DEVICE / "package/PadAdsp.cpp", adsp, ("-I", str(DEVICE / "package"), "-I", str(shared_power)))
+            adsp_fw = namespace["OUT"] / "PadAdspFirmware.o"
+            namespace["compile_c"](DEVICE / "package/PadAdspFirmware.c", adsp_fw, recipe="bsd/DEVELOPMENT/kern_exec.o.json")
+            provider_objects.extend([adsp, adsp_fw])
             sc8547 = namespace["OUT"] / "PadSc8547.o"
             namespace["compile_cpp"](DEVICE / "package/PadSc8547.cpp", sc8547, ("-I", str(DEVICE / "package"), "-I", str(shared_power)))
             pencil = namespace["OUT"] / "PadPencilCharger.o"
@@ -991,7 +1004,7 @@ def main():
             subprocess.run(["llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
                             "--globalize-symbol=__GLOBAL__sub_I_PadSmc.cpp", smc, late_smc], check=True)
             provider_objects.append(late_smc)
-            for stem in ("QcomSmem", "QcomSmp2p", "QcomGlink", "ShengGpr"):
+            for stem in ("QcomSmem", "QcomSmp2p", "QcomGlink", "ShengGpr", "QcomQmp", "FatVolume"):
                 obj = namespace["OUT"] / (stem + ".o")
                 namespace["compile_c"](shared_power / (stem + ".c"), obj)
                 provider_objects.append(obj)
@@ -1214,6 +1227,35 @@ __attribute__((weak,visibility("hidden"))) void native_gpu_trace_record(uint32_t
 ''')
     namespace["compile_cpp"](optional, out / "optional-gpu.o")
     objects.append(out / "optional-gpu.o")
+    # The backlight comes with the native display, Wi-Fi and Bluetooth with their own kernel options. Without them the
+    # shared callers get weak definitions that report nothing; a static KC cannot leave their weak imports unresolved.
+    modules = out / "OptionalModules.cpp"
+    modules.write_text(("#define PAD_NATIVE_DISPLAY 1\n" if enabled else "") +
+                       ("#define PAD_COMMIT_ACTIVE 1\n" if os.environ.get("UNIXNU_PAD_DPU_COMMIT_ACTIVE") == "1" else "") + '''#include <stddef.h>
+#include <stdint.h>
+#define PAD_ABSENT __attribute__((weak,visibility("hidden")))
+extern "C" {
+#ifndef PAD_NATIVE_DISPLAY
+PAD_ABSENT unsigned opd2404_backlight_report(char *,size_t) {return 0;}
+PAD_ABSENT int opd2404_backlight_get_level(int32_t *) {return -1;}
+PAD_ABSENT int opd2404_backlight_set_level(uint32_t) {return -1;}
+PAD_ABSENT int opd2404_backlight_step(int32_t) {return -1;}
+PAD_ABSENT void opd2404_backlight_service_start(void) {}
+PAD_ABSENT void opd2404_backlight_service_static_init(void) __asm__("__GLOBAL__sub_I_PadBacklightService.cpp");
+void opd2404_backlight_service_static_init(void) {}
+#endif
+PAD_ABSENT unsigned opd2404_bluetooth_report(char *,size_t) {return 0;}
+PAD_ABSENT int opd2404_wifi_is_up(void) {return 0;}
+PAD_ABSENT unsigned opd2404_wifi_sysctl_report(char *,size_t) {return 0;}
+#ifndef PAD_COMMIT_ACTIVE
+// Direct scanout options of --dpu-commit-active, which KernelSupport.c defines.
+PAD_ABSENT int opd2404_dpu_concurrent_wb = 0;
+PAD_ABSENT int opd2404_dpu_reuse_layout = 0;
+#endif
+}
+''')
+    namespace["compile_cpp"](modules, out / "optional-modules.o")
+    objects.append(out / "optional-modules.o")
     subprocess.run(["xcrun", "ar", "rcs", archive, *objects], check=True)
     board_source = TREE / "kits/opd2404/PadLegacyDisplay.cpp"
     tracked_sources = [board_source, TREE / "scripts/build_pad_display.py", display_abi_path]

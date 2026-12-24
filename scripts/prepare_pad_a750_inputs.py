@@ -6,6 +6,7 @@ import re
 import struct
 
 from prepare_pad_touch_inputs import cells, digest, strings, tree
+from pad_device_identity import bound_serial
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,7 +143,7 @@ def match_android_gpu_levels(tables):
 
 def main():
     capture = json.loads((ROOT / "evidence/root-access.json").read_text())
-    if capture["device"] != "OPD2404" or capture["adb_serial"] != "e04f9d16":
+    if capture["device"] != "OPD2404" or capture["adb_serial"] != bound_serial("adb"):
         raise ValueError("FDT capture belongs to another tablet")
     original = capture["captures"]["stock-fdt"]
     fdt = (ROOT / original["file"]).read_bytes()

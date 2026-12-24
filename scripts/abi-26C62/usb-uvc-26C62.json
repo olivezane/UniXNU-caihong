@@ -4030,7 +4030,7 @@
       },
       "296": {
         "name": "uvc296_84874",
-        "returns": "void",
+        "returns": "uint32_t",
         "parameters": "",
         "const": false
       },
@@ -4314,6 +4314,7 @@
     "macros": {
       "277": "PORT_SIGNAL_INTERRUPT",
       "279": "PORT_GET_PORT_TYPE",
+      "296": "PORT_LOWEST_POWER",
       "305": "PORT_POWER_OFF",
       "306": "PORT_POWER_ON",
       "307": "PORT_SUSPEND",

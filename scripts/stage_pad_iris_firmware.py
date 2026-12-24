@@ -8,13 +8,14 @@ from pathlib import Path
 
 from prepare_pad_a750_inputs import describe_clocks, describe_region, select
 from prepare_pad_touch_inputs import ROOT, cells, digest, tree
+from pad_device_identity import bound_serial
 
 
 def stage(output, source):
     inputs = json.loads((ROOT / "evidence/root-access.json").read_bytes())
     live = inputs["captures"]["stock-fdt"]
     fdt = (ROOT / live["file"]).read_bytes()
-    if inputs["adb_serial"] != "e04f9d16" or inputs["device"] != "OPD2404" or digest(fdt) != live["sha256"]:
+    if inputs["adb_serial"] != bound_serial("adb") or inputs["device"] != "OPD2404" or digest(fdt) != live["sha256"]:
         raise ValueError("Unexpected board FDT")
     nodes = tree(fdt)
     phandles = {cells(props["phandle"])[0]: path for path, props in nodes.items() if "phandle" in props}

@@ -32,7 +32,7 @@ def prepare_host(host, kit):
                    check=True, capture_output=True)
     # This is the existing OpenSSL host-provider adapter, not the test runner.
     # The signer below still verifies the real signature and every image block.
-    subprocess.run(["/usr/bin/clang-21", "-std=c11", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
+    subprocess.run(["/usr/bin/clang", "-std=c11", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
                     "-I", kit / "include", kit / "src/verified_root.c", kit / "tests/openssl_provider.c",
                     "-lcrypto", "-o", host / "verified-root.dylib"], check=True)
 

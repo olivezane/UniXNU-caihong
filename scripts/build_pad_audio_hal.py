@@ -6,6 +6,7 @@ import os
 import plistlib
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,28 +84,35 @@ def main() -> None:
         LD_LIBRARY_PATH=f"{llvm}/lib/x86_64-linux-gnu:{llvm}/lib/llvm-24/lib",
     )
 
+    target = ["-target", "arm64e-apple-macos27.0", "-isysroot", str(sdk)]
+    # Two steps: the Linux wrapper links against a view of the SDK that has no headers.
+    folder = tempfile.TemporaryDirectory()
+    obj = Path(folder.name) / "PadAudioPlugIn.o"
     subprocess.run(
         [
-            str(bindir / "clang"),
-            "-target", "arm64e-apple-macos27.0",
-            "-isysroot", str(sdk),
+            str(bindir / "clang"), *target, "-c", str(SRC), "-o", str(obj),
             "-I", str(ROOT / "package"),
             "-I", str(SHENG / "package"),
             "-O2", "-g0",
             "-Wall", "-Wextra", "-Werror",
-            "-bundle",
             "-fvisibility=hidden",
+        ],
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        [
+            str(bindir / "clang"), *target, "-bundle",
             "-framework", "CoreFoundation",
             "-framework", "IOKit",
-            "-o", str(binary),
-            str(SRC),
+            "-o", str(binary), str(obj),
         ],
         env=env,
         check=True,
     )
     subprocess.run([str(llvm / "lib/llvm-24/bin/llvm-strip"), "-x", str(binary)], env=env, check=True)
     subprocess.run(
-        [str(bindir / "ldid-metal"), "-S", "-Hsha256", f"-I{BUNDLE_ID}", str(binary)],
+        [str(ROOT / ".cache/runtime-tools/ldid16k"), "-S", "-Hsha256", f"-I{BUNDLE_ID}", str(binary)],
         env=env,
         check=True,
     )

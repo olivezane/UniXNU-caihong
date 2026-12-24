@@ -449,7 +449,11 @@ def main():
     parser.add_argument('--target', choices=('DEBUG', 'RELEASE'), default='DEBUG')
     parser.add_argument('--output', type=Path, help='Output boot image path')
     parser.add_argument('--usb-log', action='store_true', help='Build the private USB log-and-reset firmware')
+    parser.add_argument('--trace-view', action='store_true',
+                        help='Read-only firmware that shows the kernel boot trace on the panel and never continues (requires --ufs-boot)')
     parser.add_argument('--ufs-boot', action='store_true', help='Build the firmware carrier for the internal UFS boot partition')
+    parser.add_argument('--ram-payload', action='store_true',
+                        help='UFS carrier that takes the kernel from the boot image ramdisk (scripts/build_ram_boot.py)')
     parser.add_argument('--charger-adsp', action=argparse.BooleanOptionalAction, default=None,
                         help='Start the stock charging ADSP at handoff (default for a regular UFS desktop boot)')
     parser.add_argument('--ufs-entry-trace', nargs='?', const='constructors', choices=UFS_TRACE_STOPS,
@@ -495,6 +499,8 @@ def main():
     opts = parser.parse_args()
     if opts.usb_log and opts.target != 'DEBUG':
         parser.error('USB log export requires a DEBUG firmware build')
+    if opts.trace_view and (opts.handoff_watchdog != 'boot' or not opts.keep_firmware_display or opts.charger_adsp is not False):
+        parser.error('The trace view takes the options of the normal carrier, with --no-charger-adsp')
     if opts.usb_log and opts.ufs_boot:
         parser.error('Select one board firmware variant')
     if opts.ufs_entry_trace and (not opts.ufs_boot or opts.target != 'DEBUG'):
@@ -571,6 +577,9 @@ def main():
         probe_dir /= 'ufs-' + opts.ufs_entry_trace if opts.ufs_entry_trace else 'ufs'
         if opts.ufs_ready_fix:
             probe_dir /= 'device-ready'
+        if opts.trace_view:
+            probe_dir /= 'trace-view'
+            context_firmware['defines']['PAD_TRACE_VIEW'] = '1'
         if opts.ufs_wake_checkpoint:
             probe_dir /= opts.ufs_wake_checkpoint + '-return'
         build_dir = 'Build/caihongUfsEntryPkg' if opts.ufs_entry_trace or opts.ufs_ready_fix else 'Build/caihongUfsPkg'
@@ -578,6 +587,10 @@ def main():
             build_dir = 'Build/caihongChargerAdspPkg'
             probe_dir /= 'charger-adsp'
             context_firmware['defines']['PAD_CHARGER_ADSP'] = '1'
+        if opts.ram_payload:
+            build_dir = 'Build/caihongRamPayloadPkg'
+            probe_dir /= 'ram-payload'
+            context_firmware['defines']['PAD_RAM_PAYLOAD'] = '1'
         context_firmware['defines'].update(PAD_UFS_BOOT='1', PAD_PROBE_OUTPUT=build_dir)
         if opts.ufs_read_check:
             context_firmware['defines']['PAD_PROBE_UFS_READ'] = '1'

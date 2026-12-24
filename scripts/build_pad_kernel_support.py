@@ -27,6 +27,8 @@ while index < len(record["arguments"]):
     index += 1
 if os.environ.get("UNIXNU_PAD_DPU_COMMIT_ACTIVE") == "1":
     arguments.append("-DXNU_PAD_DPU_COMMIT_ACTIVE=1")
+if os.environ.get("UNIXNU_PAD_SCREEN_DIAG") == "1":
+    arguments.append("-DXNU_PAD_SCREEN_DIAG=1")
 if os.environ.get("UNIXNU_PAD_A750_GRAPHICS") == "1":
     arguments.append("-DXNU_PAD_A750_GRAPHICS=1")
 subprocess.run(arguments, cwd=record["directory"], check=True)

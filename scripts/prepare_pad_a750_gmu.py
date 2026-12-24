@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import struct
 import xml.etree.ElementTree as ET
+from pad_device_identity import bound_serial
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -228,7 +229,7 @@ def main():
         source[name] = data
 
     board = json.loads((ROOT / "evidence/a750-platform-inputs.json").read_text())
-    if (board["serial"], board["chip_id"]) != ("e04f9d16", "0x43051401"):
+    if (board["serial"], board["chip_id"]) != (bound_serial("adb"), "0x43051401"):
         raise SystemExit("The GMU profile requires the captured OPD2404 A750 revision")
     firmware = board["assets"]["gmu_gen70900.bin"]
     path = ROOT / firmware["path"]

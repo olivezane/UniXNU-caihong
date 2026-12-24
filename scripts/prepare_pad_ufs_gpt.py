@@ -17,6 +17,7 @@ DUAL_SYS = ROOT / 'sources/UniXNU/scripts/dual_sys'
 sys.path.insert(0, str(DUAL_SYS))
 from gpt import GPT, require
 from partition import ADB, identity, prepare, snapshot
+from pad_device_identity import bound_serial
 
 ORANGEFOX_PROPERTIES = {
     'ro.bootmode': 'recovery',
@@ -56,7 +57,7 @@ def board_recovery_script():
 class PadRecoveryADB(ADB):
     def __init__(self):
         self.executable = 'adb'
-        self.serial = 'e04f9d16'
+        self.serial = bound_serial('adb')
 
 
 class PadSplitPlan(GPT):
@@ -166,7 +167,7 @@ def main():
         return
     binding = json.loads((ROOT / 'device.json').read_text())
     plan = json.loads((ROOT / 'evidence/ufs-100g-plan.json').read_text())
-    require(plan['serial'] == binding['adb_serial'] == 'e04f9d16'
+    require(plan['serial'] == binding['adb_serial'] == bound_serial('adb')
             and plan['device'] == binding['label'] == 'OPD2404', 'wrong tablet or partition plan')
     require(plan['device_node'] == '/dev/block/sda' and plan['logical_block_bytes'] == 4096
             and plan['lun'] == 0, 'wrong UFS geometry')

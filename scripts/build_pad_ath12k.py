@@ -11,7 +11,7 @@ module = sheng / "drivers/Ath12kWifi"
 recipe = sheng / "scripts/build-ath12k-wifi.py"
 output = root / "out/wifi-wcn7850/objects"
 prefix = root / ".cache/pad-toolchain"
-llvm = Path("/usr/lib/llvm-21/bin")
+llvm = Path("/usr/bin")
 compiler = prefix / "CommandLineTools/usr/bin/clang"
 if not (compiler.is_file() and all((llvm / name).is_file() for name in ("llvm-nm", "llvm-objcopy"))):
     raise SystemExit("Prepare caihong's Linux arm64e compiler and LLVM object tools")

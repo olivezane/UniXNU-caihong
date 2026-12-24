@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+from pad_device_identity import bound_serial
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,7 +110,7 @@ def describe(props):
 
 def main():
     capture = json.loads((ROOT / "evidence/root-access.json").read_text())
-    if capture["adb_serial"] != "e04f9d16" or capture["device"] != "OPD2404":
+    if capture["adb_serial"] != bound_serial("adb") or capture["device"] != "OPD2404":
         raise SystemExit("Capture belongs to another device")
     source = capture["captures"]["stock-fdt"]
     live = (ROOT / source["file"]).read_bytes()
@@ -156,8 +157,8 @@ def main():
     inspector = ROOT / ".cache/touch/firmware-inspector"
     inspector.parent.mkdir(parents=True, exist_ok=True)
     # Use the host ELF linker explicitly: the workspace PATH also has a Mach-O ld.
-    command = ["/usr/bin/clang-21", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-               "--ld-path=/usr/lib/llvm-21/bin/ld.lld", "-I", str(protocol),
+    command = ["/usr/bin/clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+               "--ld-path=/usr/bin/ld.lld", "-I", str(protocol),
                str(ROOT / "tools/PadTouchFirmware.c"), str(protocol / "NvtProtocol.c"),
                "-o", str(inspector)]
     subprocess.run(command, check=True)
@@ -179,7 +180,7 @@ def main():
         "max_contacts": cells(touch["touchpanel,max-num-support"])[0],
     }
     report = {
-        "device": "OPD2404", "adb_serial": "e04f9d16", "source": source["file"],
+        "device": "OPD2404", "adb_serial": bound_serial("adb"), "source": source["file"],
         "source_sha256": digest(live), "composed_sha256": digest(composed),
         "touch_path": path, "facts": facts, "pin_states": pin_roots,
         "nodes": {p: describe(props) for p, props in selected.items()},

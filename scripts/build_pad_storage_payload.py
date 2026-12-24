@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sources/UniXNU/scripts"))
 from unixnu import bootimg, cli, devicetree, firmware, payload
 from unixnu.config import Context, parse_config
+from pad_device_identity import bound_serial
 
 
 CHECK_LIVE_MMU = """
@@ -1025,7 +1026,7 @@ def build_direct(ctx, base, checkpoint, panic_bounds=None, graphics_console=Fals
     bluetooth_ready = board_defaults.get("opd2404-wifi-pcie") == 4 and any(
         line.endswith(" _opd2404_bluetooth_start") for line in symbols.splitlines())
     if bluetooth_ready and bluetooth_encoding is None:
-        bluetooth_encoding = 1
+        bluetooth_encoding = 3  # UART, as macOS 26C5035r reads it and the kernel record says
     stock_bt_address = any(line.endswith(" _opd2404_bluetooth_read_public_address") for line in symbols.splitlines())
 
     def direct_adt(*args, **kwargs):
@@ -1092,6 +1093,17 @@ def build_direct(ctx, base, checkpoint, panic_bounds=None, graphics_console=Fals
 
     payload.write_volume = write_direct_volume
     cli.prepare(ctx, ["payload"])
+    if ctx.board["payload"].get("panic_screen"):
+        # The renderer is a few bytes larger than the padding of this kernel. Leave out its two memory counters.
+        source = ctx.tree / "scripts/xnu-panic-screen.c"
+        text = source.read_text()
+        for label, counter in (("pages", "PAGE_TOTAL"), ("free", "PAGE_FREE")):
+            line = f'  hex (&g, "\\n{label}=", *(volatile const u32 *){counter});\n'
+            if text.count(line) != 1:
+                raise SystemExit("Review the changed panic screen source")
+            text = text.replace(line, f"  (void){counter};\n")
+        source.unlink()
+        source.write_text(text)
     payload.begin_build(ctx)
     checkpoint_detail = None
     if checkpoint and not trace and checkpoint not in platform_stages:
@@ -1145,6 +1157,12 @@ def main():
     parser.add_argument("--direct-ufs", action="store_true", help="Build the 100 GiB direct UFS installation files")
     parser.add_argument("--kernel-from-boot", type=Path, metavar="RUN",
                         help="Repackage the kernel from a previously verified OPD2404 desktop boot")
+    parser.add_argument("--edge-scheduler", action="store_true",
+                        help="Package the kernel of build_pad_storage_kernel.py --edge-scheduler")
+    parser.add_argument("--drop-kernel-arg", action="append", default=[], metavar="ARG",
+                        help="Leave out one kernel argument that the board or another option adds (the limit is 1000 bytes)")
+    parser.add_argument("--kernel-arg", action="append", default=[], metavar="ARG",
+                        help="Append one kernel argument, for example opd2404-ufs-mcq=0")
     parser.add_argument("--graphics-console", action="store_true",
                         help="Use XNU graphics console mode for a direct UFS checkpoint")
     parser.add_argument("--ufs-poll", action="store_true",
@@ -1187,6 +1205,8 @@ def main():
                         help="Record the inherited panel pipeline from a separate XNU thread")
     parser.add_argument("--stay-in-macos", action="store_true",
                         help="Continue servicing the watchdog after the logged-in desktop presents a frame")
+    parser.add_argument("--panic-screen", action="store_true",
+                        help="Mark kernel entry with color bars and draw panic text on the screen")
     parser.add_argument("--observe-a750-clocks", action="store_true",
                         help="Record the board's A750 clock and power status in the Boot trace")
     parser.add_argument("--activate-a750-cx", action="store_true",
@@ -1325,7 +1345,8 @@ def main():
     if opts.wifi_pcie and (not opts.direct_ufs or opts.checkpoint != "graphics-console-trace"):
         parser.error("--wifi-pcie requires the direct UFS graphics console trace")
     if opts.wifi_pcie == 4:
-        kernel = json.loads((ROOT / "evidence/direct-ufs-kernel-build.json").read_text())
+        record = "direct-ufs-edge-kernel-build.json" if opts.edge_scheduler else "direct-ufs-kernel-build.json"
+        kernel = json.loads((ROOT / "evidence" / record).read_text())
         if not kernel.get("wcn7850_stack_linked") or not opts.a750_metal_runtime:
             parser.error("ath12k requires a --wifi-stack kernel and the board wireless firmware addon")
         assets = json.loads(opts.a750_metal_runtime.read_text()).get("firmware", {})
@@ -1388,6 +1409,8 @@ def main():
     ctx = Context(args)
     base = ctx.work
     ctx.work = base / ("storage-ufs" if opts.direct_ufs else "storage")
+    if opts.edge_scheduler:
+        ctx.work = base / "storage-ufs-edge"
     ctx.tree, ctx.logs = ctx.work / "tree", ctx.work / "logs"
     ctx.config_path = ctx.work / ".config"
     ctx.config = parse_config(ctx.config_path.read_text())
@@ -1402,6 +1425,7 @@ def main():
     if not linked.get("mapping_complete") or linked.get("missing") or linked.get("stubbed"):
         raise SystemExit("Storage checkpoint requires the complete strict kernel collection")
     ctx.board["payload"]["root_policies"] = str(ctx.tree / "build/sheng-source-storage/root-policies.bin")
+    ctx.board["payload"]["kernel_args"] += opts.kernel_arg
     ctx.board["payload"]["title"] = "OPD2404 macOS" if display else "OPD2404 authenticated storage checkpoint"
     ctx.board["payload"]["timeout"] = -1
     ctx.board["payload"]["kernel_args"] += ["native-source-storage=1", "native-ufs-root=1", "pmgr=2"]
@@ -1437,6 +1461,11 @@ def main():
                 interrupt_mask_limit_ps = 35_500_000_000
                 timeouts["interrupt-masked"] = interrupt_mask_limit_ps
                 timeouts["interrupt-masked-b"] = interrupt_mask_limit_ps
+                # A stackshot stops all cores and panics if one does not answer within 10 ms, less than the limits
+                # above let a core mask interrupts. Core 6 of this tablet missed it on 2026-12-24 (boot at 14:38).
+                timeouts["debug-ack"] = 1_000_000_000_000
+                # The core that waits has its interrupts masked. Record that as well, like the preemption limit above.
+                machine_timeouts["u32"]["interrupt-masked-debug-mode"] = 1
         if opts.desktop_window:
             ctx.board["payload"]["kernel_args"].append("opd2404-desktop-window=1")
             if opts.desktop_window != 90:
@@ -1543,6 +1572,11 @@ def main():
                 ctx.board["payload"]["kernel_args"].append("ca-free-wakeup=1")
             if opts.a750_metal_telemetry:
                 ctx.board["payload"]["kernel_args"].append("diag=1")
+        for argument in opts.drop_kernel_arg:
+            ctx.board["payload"]["kernel_args"].remove(argument)
+        ctx.board["payload"]["panic_screen"] = opts.panic_screen
+        if opts.panic_screen and not ctx.uefi:
+            ctx.uefi = Path(os.environ["UNIXNU_UEFI"])  # the font of the panic screen
         direct_args = (ctx, base, opts.checkpoint, opts.panic_format or opts.panic_pc,
                        opts.graphics_console, opts.ufs_poll, opts.a750_metal_runtime, opts.cpu_limit)
         if not opts.kernel_from_boot:
@@ -1559,7 +1593,7 @@ def main():
                 payload_record["base_kernel_sha256"] == expected == payload_record["payload"]["payload_kernel_sha256"] and
                 saved["data_volume_uuid"].upper() == ctx.config["XNU_OWNER_DATA_VOLUME_UUID"].upper() and
                 written["readback_verified"] and written["target"] == "/dev/block/sda15" and
-                written["serial"] == boot["serial"] == "e04f9d16" and
+                written["serial"] == boot["serial"] == bound_serial("adb") and
                 written["sha256"] == payload_record["payload"]["payload_sha256"] and
                 boot["kernel_sha256"] == expected and boot.get("desktop_scanout", {}).get("presented_after_unlock") and
                 boot["ram_latest"]["page_bytes"] == 16384 and boot["cpu_latest"]["user_online"] == 8 and not boot["panic"]):

@@ -2,6 +2,7 @@
 """Build the board's source-storage composition through the existing recipe."""
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -22,31 +23,26 @@ if direct_ufs:
     shutil.copytree(tree / "drivers/ShengUfs", ufs_source, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
     root_layout = ufs_source / "RootLayout.h"
     layout_source = root_layout.read_text()
+    constants = (device / "package/DirectUfsData.inc").read_text()
+    userdata_range = {name: int(re.search(rf"constexpr uint64_t kPad{name} = (\d+);", constants)[1])
+                      for name in ("BootBlocks", "RootBlocks", "MinDataBlocks", "DataLast")}
     layout_changes = {
         "  uint64_t userdataFirst, userdataLast;   // 4096-byte LBAs on LUN 0":
             "  uint64_t userdataFirst, userdataLast;   // 4096-byte LBAs on LUN 0\n"
             "  uint64_t dataFirst, dataLast, bootFirst, bootLast;",
-        '  static const char wanted[] = "userdata";':
-            '  static const char wanted[] = "unixnu-root";',
-        "    if (match) {\n      if (found) {":
-            "    auto nameMatch = [entry](const char *name) {\n"
-            "      for (unsigned c = 0; c < 36; ++c) {\n"
-            "        if (entry[56 + 2 * c] != static_cast<uint8_t> (name[c]) || entry[57 + 2 * c] != 0) return false;\n"
-            "        if (!name[c]) return true;\n"
-            "      }\n"
-            "      return false;\n"
-            "    };\n"
-            '    if (nameMatch ("unixnu-data")) {\n'
-            '      if (layout->dataFirst) { *why = "duplicate unixnu-data partition"; return false; }\n'
-            "      layout->dataFirst = entryFirst;\n"
-            "      layout->dataLast = entryLast;\n"
-            "    }\n"
-            '    if (nameMatch ("unixnu-boot")) {\n'
-            '      if (layout->bootFirst) { *why = "duplicate unixnu-boot partition"; return false; }\n'
-            "      layout->bootFirst = entryFirst;\n"
-            "      layout->bootLast = entryLast;\n"
-            "    }\n"
-            "    if (match) {\n      if (found) {",
+        # macOS-only layout: the stock userdata partition holds boot, root and data at fixed offsets, so the GPT stays
+        # as shipped. The sizes are the constants of DirectUfsData.inc; native_ufs_pad_start_data checks them again.
+        '    *why = "no userdata partition";\n    return false;\n  }\n':
+            '    *why = "no userdata partition";\n    return false;\n  }\n'
+            f"  if (layout->userdataLast < {userdata_range['DataLast']}ULL ||\n"
+            f"      {userdata_range['DataLast']}ULL - layout->userdataFirst < {userdata_range['BootBlocks'] + userdata_range['RootBlocks'] + userdata_range['MinDataBlocks']}ULL) {{\n"
+            '    *why = "userdata is too small for macOS";\n    return false;\n  }\n'
+            "  layout->bootFirst = layout->userdataFirst;\n"
+            f"  layout->bootLast = layout->bootFirst + {userdata_range['BootBlocks'] - 1}ULL;\n"
+            "  layout->userdataFirst = layout->bootLast + 1;\n"
+            f"  layout->userdataLast = layout->userdataFirst + {userdata_range['RootBlocks'] - 1}ULL;\n"
+            "  layout->dataFirst = layout->userdataLast + 1;\n"
+            f"  layout->dataLast = {userdata_range['DataLast']}ULL;\n",
     }
     for old, new in layout_changes.items():
         if layout_source.count(old) != 1:
@@ -745,6 +741,8 @@ if direct_ufs:
     protocol_view.write_text(protocol.replace(clear, "uint8_t clear[1]={0};int r;"))
     touch_sources = [device / "package/PadTouchTransport.cpp", device / "package/PadQupSerialVote.cpp",
                      geni_spi / "GeniSpi.c", protocol_view]
+    if os.environ.get("UNIXNU_PAD_SCREEN_DIAG") == "1":
+        source = source.replace("    flags = [", "    flags = ['-DXNU_PAD_SCREEN_DIAG=1'] + [", 1)
     if os.environ.get("UNIXNU_PAD_IRIS33") == "1":
         sys.path.insert(0, str(device / "scripts"))
         from stage_pad_iris_firmware import board_header, stage
