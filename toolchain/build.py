@@ -54,7 +54,7 @@ def main():
             shutil.copy2(item, destination, follow_symlinks=False)
     run("cmake", "-G", "Ninja", "-S", source / "llvm", "-B", build,
         "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_INSTALL_PREFIX={prefix / 'llvm'}",
-        "-DCMAKE_C_COMPILER=/usr/bin/clang-21", "-DCMAKE_CXX_COMPILER=/usr/bin/clang++-21",
+        "-DCMAKE_C_COMPILER=/usr/bin/clang", "-DCMAKE_CXX_COMPILER=/usr/bin/clang++",
         "-DLLVM_ENABLE_PROJECTS=clang", "-DLLVM_TARGETS_TO_BUILD=AArch64", "-DLLVM_USE_LINKER=lld",
         "-DLLVM_PARALLEL_LINK_JOBS=1", "-DLLVM_INCLUDE_TESTS=OFF", "-DCLANG_INCLUDE_TESTS=OFF",
         "-DLLVM_INCLUDE_BENCHMARKS=OFF", "-DLLVM_INCLUDE_EXAMPLES=OFF")
