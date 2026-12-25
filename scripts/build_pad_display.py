@@ -1246,6 +1246,8 @@ void opd2404_backlight_service_static_init(void) {}
 PAD_ABSENT unsigned opd2404_bluetooth_report(char *,size_t) {return 0;}
 PAD_ABSENT int opd2404_wifi_is_up(void) {return 0;}
 PAD_ABSENT unsigned opd2404_wifi_sysctl_report(char *,size_t) {return 0;}
+PAD_ABSENT unsigned opd2404_wifi_log_count(void) {return 0;}
+PAD_ABSENT unsigned opd2404_wifi_log_line(unsigned,char *,size_t) {return 0;}
 #ifndef PAD_COMMIT_ACTIVE
 // Direct scanout options of --dpu-commit-active, which KernelSupport.c defines.
 PAD_ABSENT int opd2404_dpu_concurrent_wb = 0;

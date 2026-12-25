@@ -1,0 +1,388 @@
+--- a/userspace/driver_sheng.c
++++ b/userspace/driver_sheng.c
+@@ -4,6 +4,7 @@
+ #include "utils/eloop.h"
+ #include "common/ieee802_11_defs.h"
+ #include "common/wpa_common.h"
++#include "common/eapol_common.h"
+ #include "driver.h"
+ #include "nw_control_client.h"
+ #include "nw_supplicant_frontend.h"
+@@ -18,6 +19,11 @@
+   unsigned references;
+   unsigned join_frequency;
+   int closing, failed, drain_scheduled;
++  /* 802.1X: macOS's eapolclient logs in and hands over the master key. The access point sends message 1 of the key
++   * handshake right behind the end of the login, often before that key is here: it waits in held. */
++  int enterprise, key_known, key_ready, held_encrypted;
++  u8 held[512], held_source[ETH_ALEN];
++  size_t held_length;
+ };
+ static void sheng_drain(void *context, void *unused);
+ static void sheng_read(int fd, void *context, void *unused);
+@@ -231,6 +237,8 @@
+     wpa_versions |= 1; /* NL80211_WPA_VERSION_1 */
+   if (pairwise && (parameters->wpa_proto & WPA_PROTO_RSN))
+     wpa_versions |= wpa_key_mgmt_sae(parameters->key_mgmt_suite) ? 4 : 2; /* NL80211_WPA_VERSION_3 : _2 */
++  driver->enterprise = wpa_key_mgmt_wpa_ieee8021x(parameters->key_mgmt_suite);
++  driver->key_known = driver->key_ready = 0; driver->held_length = 0;
+   if (sheng_begin(driver, &b, bytes, sizeof(bytes), NW_CONTROL_ASSOCIATE)) return -1;
+   if (nw_control_put(&b, NW_CONTROL_ATTR_BSSID, parameters->bssid, ETH_ALEN) ||
+       nw_control_put(&b, NW_CONTROL_ATTR_SSID, parameters->ssid, parameters->ssid_len) ||
+@@ -355,11 +363,55 @@
+   int result = sheng_mgmt(priv, frame, length + 24, 0, frequency, wait, no_cck, link_id);
+   bin_clear_free(frame, length + 24); return result;
+ }
++static void sheng_deliver_eapol(struct sheng_driver *driver, const u8 *source, const u8 *data, size_t length, int encrypted)
++{
++  union wpa_event_data event;
++  os_memset(&event, 0, sizeof(event));
++  event.eapol_rx.src = source; event.eapol_rx.data = data; event.eapol_rx.data_len = length;
++  event.eapol_rx.encrypted = encrypted ? FRAME_ENCRYPTED : FRAME_NOT_ENCRYPTED;
++  event.eapol_rx.link_id = -1;
++  wpa_supplicant_event(driver->context, EVENT_EAPOL_RX, &event);
++}
++/* Nonzero: the frame is not for the key handshake, or not yet. */
++static int sheng_hold_eapol(struct sheng_driver *driver, const u8 *source, const u8 *data, size_t length, int encrypted)
++{
++  if (!driver->enterprise) return 0;
++  if (data[1] != IEEE802_1X_TYPE_EAPOL_KEY) {
++    /* macOS has the same frame and answers it. A login that succeeds makes a new master key. */
++    if (data[1] == IEEE802_1X_TYPE_EAP_PACKET && length >= 8 && data[4] == 3 /* EAP success */) {
++      driver->key_ready = 0; driver->held_length = 0;
++    }
++    return 1;
++  }
++  if (driver->key_ready || length < 7 || length > sizeof(driver->held)) return 0;
++  const unsigned info = WPA_GET_BE16(data + 5);
++  if (!(info & WPA_KEY_INFO_KEY_TYPE) || !(info & WPA_KEY_INFO_ACK) || (info & WPA_KEY_INFO_MIC)) return 0;
++  /* The access point repeats the message: macOS sent no new key after this login, the one before it still counts. */
++  if (driver->held_length && driver->key_known) { driver->key_ready = 1; driver->held_length = 0; return 0; }
++  os_memcpy(driver->held, data, length); driver->held_length = length;
++  os_memcpy(driver->held_source, source, ETH_ALEN); driver->held_encrypted = encrypted;
++  return 1;
++}
++static void sheng_master_key(struct sheng_driver *driver, const struct nw_control_view *view)
++{
++  const u8 *key = sheng_span(view, NW_CONTROL_ATTR_KEY, PMK_LEN);
++  if (!driver->enterprise || !key || nw_supplicant_master_key(driver->context, key, PMK_LEN)) return;
++  driver->key_known = driver->key_ready = 1;
++  size_t length = driver->held_length;
++  driver->held_length = 0;
++  if (length) sheng_deliver_eapol(driver, driver->held_source, driver->held, length, driver->held_encrypted);
++}
+ static void sheng_event(struct sheng_driver *driver, const struct nw_control_view *view)
+ {
+   unsigned operation = view->header.operation;
+   int frontend = operation == NW_CONTROL_JOIN_REQUEST || operation == NW_CONTROL_DISCONNECT_REQUEST ||
+                  operation == NW_CONTROL_POWER_REQUEST || operation == NW_CONTROL_SCAN_REQUEST;
++  size_t key_length;
++  if (operation == NW_CONTROL_JOIN_REQUEST && nw_control_get(view, NW_CONTROL_ATTR_KEY, &key_length)) {
++    /* The master key for the network joined now; names no network. */
++    if (view->header.generation == driver->generation) sheng_master_key(driver, view);
++    return;
++  }
+   if (frontend) {
+     if (view->header.generation < driver->generation) return;
+     driver->generation = view->header.generation;
+@@ -424,6 +476,7 @@
+       event.assoc_info.req_ies = nw_control_get(view, NW_CONTROL_ATTR_REQUEST_IE, &event.assoc_info.req_ies_len);
+       event.assoc_info.freq = sheng_value(view, NW_CONTROL_ATTR_FREQUENCY, 0);
+       wpa_supplicant_event(driver->context, EVENT_ASSOC, &event);
++      if (driver->enterprise) nw_supplicant_login_pending(driver->context);
+     }
+     break;
+   }
+@@ -438,9 +491,12 @@
+     event.eapol_rx.src = bssid;
+     event.eapol_rx.data = nw_control_get(view, NW_CONTROL_ATTR_EAPOL, &event.eapol_rx.data_len);
+     if (!event.eapol_rx.data || event.eapol_rx.data_len < 4) break;
+-    event.eapol_rx.encrypted = sheng_value(view, NW_CONTROL_ATTR_NO_ENCRYPT, 1) ? FRAME_NOT_ENCRYPTED : FRAME_ENCRYPTED;
+-    event.eapol_rx.link_id = -1;
+-    wpa_supplicant_event(driver->context, EVENT_EAPOL_RX, &event); break;
++    {
++      int encrypted = !sheng_value(view, NW_CONTROL_ATTR_NO_ENCRYPT, 1);
++      if (!sheng_hold_eapol(driver, bssid, event.eapol_rx.data, event.eapol_rx.data_len, encrypted))
++        sheng_deliver_eapol(driver, bssid, event.eapol_rx.data, event.eapol_rx.data_len, encrypted);
++    }
++    break;
+   case NW_CONTROL_EAPOL_STATUS:
+     if (!frame || length < ETH_HLEN) break;
+     event.eapol_tx_status.dst = frame;
+@@ -508,7 +564,8 @@
+   driver->capability.flags = WPA_DRIVER_FLAGS_SME | WPA_DRIVER_FLAGS_SAE | WPA_DRIVER_FLAGS_CONTROL_PORT;
+   driver->capability.flags2 = WPA_DRIVER_FLAGS2_CONTROL_PORT_RX | WPA_DRIVER_FLAGS2_CONTROL_PORT_TX_STATUS;
+   driver->capability.key_mgmt = WPA_DRIVER_CAPA_KEY_MGMT_WPA_PSK | WPA_DRIVER_CAPA_KEY_MGMT_WPA2_PSK |
+-                                WPA_DRIVER_CAPA_KEY_MGMT_PSK_SHA256 | WPA_DRIVER_CAPA_KEY_MGMT_SAE;
++                                WPA_DRIVER_CAPA_KEY_MGMT_PSK_SHA256 | WPA_DRIVER_CAPA_KEY_MGMT_SAE |
++                                WPA_DRIVER_CAPA_KEY_MGMT_WPA | WPA_DRIVER_CAPA_KEY_MGMT_WPA2;
+   driver->capability.auth = WPA_DRIVER_AUTH_OPEN;
+   size_t cipher_length;
+   const u8 *ciphers = nw_control_get(&reply, NW_CONTROL_ATTR_CIPHERS, &cipher_length);
+--- a/userspace/nw_supplicant_frontend.c
++++ b/userspace/nw_supplicant_frontend.c
+@@ -4,6 +4,8 @@
+ #include <limits.h>
+ #include "config.h"
+ #include "wpa_supplicant_i.h"
++#include "common/ieee802_11_defs.h"
++#include "rsn_supp/wpa.h"
+ #ifdef CONFIG_SAE
+ #include "common/sae.h"
+ #endif
+@@ -48,6 +50,10 @@
+   if (!ssid || !ssid_length || ssid_length > 32 || password_length > 64 ||
+       (password_length && password_length < 8) ||
+       (bssid && (bssid_length != ETH_ALEN || is_zero_ether_addr(bssid) || is_multicast_ether_addr(bssid)))) return -1;
++  /* 802.1X: macOS logs in after the association and sends the key then (nw_supplicant_master_key). */
++  uint32_t akm = 0;
++  const int enterprise = !password_length && !nw_control_get_u32(event, NW_CONTROL_ATTR_AKM, &akm) &&
++                         akm == RSN_AUTH_KEY_MGMT_UNSPEC_802_1X;
+   int hex_pmk = 0;
+   if (password_length == 64) {
+     u8 psk[32];
+@@ -70,7 +76,7 @@
+     os_snprintf(text, sizeof(text), "SET_NETWORK %d bssid " MACSTR, id, MAC2STR(bssid));
+     if (command(supplicant, text, 0)) goto fail;
+   }
+-  const char *key_mgmt = "NONE";
++  const char *key_mgmt = enterprise ? "WPA-EAP WPA-EAP-SHA256" : "NONE";
+   if (password_length == 64 && !hex_pmk) {
+ #ifdef CONFIG_SAE
+     key_mgmt = "SAE";
+@@ -112,6 +118,8 @@
+     }
+     forced_memzero(encoded, sizeof(encoded)); forced_memzero(text, sizeof(text));
+     if (result) goto fail;
++  }
++  if (password_length || enterprise) {
+     os_snprintf(text, sizeof(text), "SET_NETWORK %d proto WPA RSN", id);
+     if (command(supplicant, text, 0)) goto fail;
+     os_snprintf(text, sizeof(text), "SET_NETWORK %d pairwise CCMP TKIP", id);
+@@ -207,3 +215,16 @@
+   (void)context; (void)was_pending;
+ #endif
+ }
++void nw_supplicant_login_pending(void *context)
++{
++  /* The timeout for the first key frame starts with the key: until then the frames are the login's and macOS keeps their time. */
++  wpa_supplicant_cancel_auth_timeout(context);
++}
++int nw_supplicant_master_key(void *context, const uint8_t *key, size_t length)
++{
++  struct wpa_supplicant *supplicant = context;
++  if (supplicant->wpa_state < WPA_ASSOCIATED || !wpa_key_mgmt_wpa_ieee8021x(supplicant->key_mgmt)) return -1;
++  wpa_sm_set_pmk(supplicant->wpa, key, length, NULL, NULL);
++  if (supplicant->wpa_state != WPA_COMPLETED) wpa_supplicant_req_auth_timeout(supplicant, 10, 0);
++  return 0;
++}
+--- a/userspace/nw_supplicant_frontend.h
++++ b/userspace/nw_supplicant_frontend.h
+@@ -6,4 +6,8 @@
+ void nw_supplicant_auth_failed(void *context, const char *reason);
+ int nw_supplicant_sae_confirm_pending(void *context, const uint8_t *bssid);
+ void nw_supplicant_sae_confirm_check(void *context, int was_pending);
++/* 802.1X: joined, and macOS now logs in, which may take as long as a question to the user. */
++void nw_supplicant_login_pending(void *context);
++/* The master key macOS got from the login. Nonzero without an 802.1X association. */
++int nw_supplicant_master_key(void *context, const uint8_t *key, size_t length);
+ #endif
+--- a/tools/prepare-supplicant.py
++++ b/tools/prepare-supplicant.py
+@@ -61,6 +61,10 @@
+         '#include "notify.h"\n#ifdef CONFIG_DRIVER_SHENG\n#include "nw_supplicant_frontend.h"\n#endif')
+ replace("wpa_supplicant/notify.c", "\twpas_dbus_signal_sae_password_mismatch(wpa_s);",
+         '#ifdef CONFIG_DRIVER_SHENG\n\tnw_supplicant_auth_failed(wpa_s, "WRONG_KEY");\n#endif\n\twpas_dbus_signal_sae_password_mismatch(wpa_s);')
++# This build has no EAP of its own: macOS logs in and its key is set with wpa_sm_set_pmk(). Without one the search goes on as before.
++replace("src/rsn_supp/wpa.c", "\tint abort_cached = 0;\n\n\tif (pmkid && !sm->cur_pmksa) {",
++        "\tint abort_cached = 0;\n\n#ifdef CONFIG_DRIVER_SHENG\n\tif (wpa_key_mgmt_wpa_ieee8021x(sm->key_mgmt) && sm->pmk_len)\n"
++        "\t\treturn 0;\n#endif /* CONFIG_DRIVER_SHENG */\n\n\tif (pmkid && !sm->cur_pmksa) {")
+ for name, data in staged.items():
+     write_changed(out / name, data)
+ for relative, source in {
+--- a/src/nw_cfg80211_control.c
++++ b/src/nw_cfg80211_control.c
+@@ -15,6 +15,9 @@
+ static struct work_struct ready_work;
+ static bool sa_query_registered;
+ static bool radio_enabled = true;
++/* The association in use is 802.1X: macOS's eapolclient logs in over en0, wpa_supplicant does the key handshake after it. */
++static bool enterprise;
++bool nw_cfg80211_enterprise(void) { return enterprise; }
+ struct bss_snapshot { struct bss_snapshot *next; size_t length; u8 bytes[]; };
+ static struct bss_snapshot *snapshot;
+ 
+@@ -198,7 +201,8 @@
+   }
+   if ((pairwise && !cipher_supported(&rdev->wiphy, pairwise)) ||
+       (group && !cipher_supported(&rdev->wiphy, group)) ||
+-      (akm && akm != WLAN_AKM_SUITE_PSK && akm != WLAN_AKM_SUITE_PSK_SHA256 && akm != WLAN_AKM_SUITE_SAE))
++      (akm && akm != WLAN_AKM_SUITE_PSK && akm != WLAN_AKM_SUITE_PSK_SHA256 && akm != WLAN_AKM_SUITE_SAE &&
++       akm != WLAN_AKM_SUITE_8021X && akm != WLAN_AKM_SUITE_8021X_SHA256))
+     return -EOPNOTSUPP;
+   struct cfg80211_assoc_request assoc_request = { .link_id = -1, .use_mfp = mfp };
+   assoc_request.bss = find_bss(rdev, request);
+@@ -211,7 +215,9 @@
+   if (akm) { assoc_request.crypto.n_akm_suites = 1; assoc_request.crypto.akm_suites[0] = akm; }
+   assoc_request.crypto.control_port = true;
+   assoc_request.crypto.control_port_ethertype = cpu_to_be16(ETH_P_PAE);
+-  assoc_request.crypto.control_port_no_encrypt = true;
++  enterprise = akm == WLAN_AKM_SUITE_8021X || akm == WLAN_AKM_SUITE_8021X_SHA256;
++  /* A login repeated on a link with keys goes out encrypted. The supplicant says for each of its own frames which it is. */
++  assoc_request.crypto.control_port_no_encrypt = !enterprise;
+   assoc_request.crypto.control_port_over_nl80211 = true;
+   assoc_request.crypto.control_port_no_preauth = true;
+   int result = cfg80211_mlme_assoc(rdev, primary, &assoc_request, NULL);
+@@ -539,7 +545,13 @@
+     nw_control_put_u32(&b, NW_CONTROL_ATTR_NO_ENCRYPT, unencrypted) ||
+     nw_control_put(&b, NW_CONTROL_ATTR_EAPOL, payload, skb->len);
+   if (!result) result = nw_cfg80211_event_send(&b);
++  /* Everything but a key frame belongs to the login, which macOS does. The supplicant sees it too, to know when it ends. */
++  const bool login = enterprise && payload[1] != 3 /* EAPOL-Key */;
+   memzero_explicit(bytes, allocation); kfree(bytes);
++  if (login) {
++    struct sk_buff *copy = skb_clone(skb, GFP_ATOMIC);
++    if (copy) { copy->dev = dev; netif_receive_skb(copy); if (dev->input_flush) dev->input_flush(dev); }
++  }
+   return result == 0;
+ }
+ void cfg80211_control_port_tx_status(struct wireless_dev *wdev, u64 cookie, const u8 *frame, size_t length, bool ack, gfp_t gfp) {
+--- a/src/nw_mainline.c
++++ b/src/nw_mainline.c
+@@ -7,6 +7,8 @@
+ #include "nw_cfg80211_control.h"
+ #include "nw_events.h"
+ 
++bool nw_cfg80211_enterprise(void);
++
+ #define UI_BSS_MAX 128
+ static spinlock_t boundary_lock;
+ static struct nw_wifi_status status;
+@@ -36,7 +38,7 @@
+   for (unsigned i = 0; i < wake_count && wakes[i].since <= stamp; i++) lead = wakes[i].lead;
+   return (u64)((s64)stamp + lead);
+ }
+-struct ui_request { unsigned operation, frequency; u8 ssid[32], ssid_length, bssid[6], has_bssid; char password[64]; u8 password_length, enabled;
++struct ui_request { unsigned operation, frequency; u8 ssid[32], ssid_length, bssid[6], has_bssid; char password[64]; u8 password_length, enabled, enterprise;
+                    u32 scan_frequencies[NW_WIFI_SCAN_FREQUENCIES_MAX]; u8 scan_frequency_count; };
+ static struct ui_request ui;
+ static struct { bool pending, enabled; unsigned revision; } radio;
+@@ -44,6 +46,10 @@
+ static bool scan_waiting;
+ static u64 join_deadline;
+ static bool join_waiting;
++/* 802.1X. The link is reported up when it is associated: macOS logs in over it, as on a wired port. What else goes out before
++ * the login is dropped by mac80211. The master key comes from macOS and goes on to the supplicant. */
++static bool link_enterprise, link_authorized;
++static struct { bool pending; u8 key[32]; } master;
+ struct tx_packet { struct tx_packet *next; unsigned length, epoch; void *context; nw_packet_reader reader; void (*release)(void *); u8 bytes[]; };
+ static struct tx_packet *tx_head, *tx_tail;
+ static unsigned tx_count, tx_bytes, epoch;
+@@ -121,6 +127,7 @@
+   nw_wifi_stats.stage = 4;
+ }
+ static void clear_connection(unsigned state) {
++  link_enterprise = link_authorized = false; memzero_explicit(&master, sizeof(master));
+   status.tx_rate_100kbps = 0;
+   status.state = state; memset(status.bssid, 0, sizeof(status.bssid));
+   status.ssid_len = 0; memset(status.ssid, 0, sizeof(status.ssid)); status.freq_mhz = 0; status.signal_dbm = 0;
+@@ -158,9 +165,21 @@
+     for (unsigned i = 0; i < bss_count; i++) if (ether_addr_equal(bsses[i].bssid, status.bssid)) { status.signal_dbm = bsses[i].signal_dbm; break; }
+     if (!nw_control_get_u32(view, NW_CONTROL_ATTR_SIGNAL, &value) && (s32)value >= -127 && (s32)value < 0)
+       status.signal_dbm = (s32)value;
++    link_enterprise = nw_cfg80211_enterprise(); link_authorized = false;
++    if (link_enterprise) {
++      join_waiting = false;
++      status.state = NW_STA_UP; status.result = NW_RES_OK;
++      lx_shared_spin_unlock(&boundary_lock); if (nw_events.connect_done) nw_events.connect_done(NW_RES_OK); return;
++    }
+     break;
+   }
+   case NW_CONTROL_SET_PORT:
++    if (link_enterprise && !link_authorized && status.state == NW_STA_UP) {
++      if (!result) break; /* closed until the login: this is not the end of the link */
++      link_authorized = true;
++      struct nw_wifi_status snapshot = status;
++      lx_shared_spin_unlock(&boundary_lock); if (nw_events.link_update) nw_events.link_update(&snapshot); return;
++    }
+     if (result && status.state != NW_STA_UP) {
+       join_waiting = false;
+       status.state = NW_STA_UP; status.result = NW_RES_OK;
+@@ -174,6 +193,7 @@
+     }
+     break;
+   case NW_CONTROL_SET_OPERSTATE:
++    if (link_enterprise && !link_authorized) break;
+     if (!result && status.state == NW_STA_UP) {
+       clear_connection(NW_STA_IDLE); epoch++;
+       lx_shared_spin_unlock(&boundary_lock);
+@@ -234,7 +254,7 @@
+   } else scan_ack_pending = true;
+   lx_shared_spin_unlock(&boundary_lock); return 0;
+ }
+-int nw_wifi_connect(const u8 *ssid, size_t length, const u8 *address, const char *password, size_t password_length) {
++static int request_join(const u8 *ssid, size_t length, const u8 *address, const char *password, size_t password_length, bool enterprise) {
+   if (!ssid || !length || length > 32 || password_length > 64 ||
+       (password && password_length < 8) || (!password && password_length)) return -EINVAL;
+   lx_shared_spin_lock(&boundary_lock);
+@@ -242,6 +262,7 @@
+   if (scan_waiting) { scan_waiting = false; scan_ack_pending = true; }
+   memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_JOIN_REQUEST;
+   memcpy(ui.ssid, ssid, length); ui.ssid_length = length;
++  ui.enterprise = enterprise;
+   if (address) { ui.has_bssid = 1; memcpy(ui.bssid, address, ETH_ALEN); }
+   /* The Settings list already identifies candidate channels. Limit only the
+    * first scan, leaving upstream free to expand its search on a later retry. */
+@@ -257,6 +278,25 @@
+   join_waiting = true; join_deadline = lx_now_ms() + 30000;
+   lx_shared_spin_unlock(&boundary_lock); return 0;
+ }
++int nw_wifi_connect(const u8 *ssid, size_t length, const u8 *address, const char *password, size_t password_length) {
++  return request_join(ssid, length, address, password, password_length, false);
++}
++int opd2404_wifi_connect_enterprise(const u8 *ssid, size_t length, const u8 *address) {
++  return request_join(ssid, length, address, NULL, 0, true);
++}
++/* 0: the network has no login; 1: joined, not logged in yet; 2: logged in, the keys are in use. */
++unsigned opd2404_wifi_login_state(void) {
++  lx_shared_spin_lock(&boundary_lock);
++  unsigned state = !link_enterprise ? 0 : link_authorized ? 2 : 1;
++  lx_shared_spin_unlock(&boundary_lock); return state;
++}
++int opd2404_wifi_master_key(const u8 *key, size_t length) {
++  if (!key || length < sizeof(master.key)) return -EINVAL;
++  lx_shared_spin_lock(&boundary_lock);
++  bool joined = link_enterprise && status.state == NW_STA_UP;
++  if (joined) { memcpy(master.key, key, sizeof(master.key)); master.pending = true; }
++  lx_shared_spin_unlock(&boundary_lock); return joined ? 0 : -ENOTCONN;
++}
+ void nw_wifi_disconnect(void) {
+   lx_shared_spin_lock(&boundary_lock); memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_DISCONNECT_REQUEST;
+   join_waiting = false;
+@@ -379,6 +419,18 @@
+       lx_shared_spin_unlock(&boundary_lock); lx_log(4, "wifi: radio request failed: %d", result);
+     }
+   }
++  u8 key[sizeof(master.key)];
++  lx_shared_spin_lock(&boundary_lock);
++  bool have_key = master.pending; memcpy(key, master.key, sizeof(key)); memzero_explicit(&master, sizeof(master));
++  lx_shared_spin_unlock(&boundary_lock);
++  if (have_key) {
++    /* A join request with a key and no name: the key for the network joined now. */
++    u8 bytes[96]; struct nw_control_builder b;
++    if (!nw_cfg80211_event_begin(&b, bytes, sizeof(bytes), NW_CONTROL_JOIN_REQUEST, 0) &&
++        !nw_control_put(&b, NW_CONTROL_ATTR_KEY, key, sizeof(key))) nw_cfg80211_event_send(&b);
++    memzero_explicit(bytes, sizeof(bytes));
++  }
++  memzero_explicit(key, sizeof(key));
+   struct ui_request pending;
+   lx_shared_spin_lock(&boundary_lock);
+   if (scan_waiting && lx_now_ms() >= scan_deadline) {
+@@ -399,6 +451,7 @@
+         nw_cfg80211_event_begin(&b, bytes, sizeof(bytes), pending.operation, 0);
+         result = nw_control_put(&b, NW_CONTROL_ATTR_SSID, pending.ssid, pending.ssid_length) ||
+           nw_control_put(&b, NW_CONTROL_ATTR_PASSWORD, pending.password, pending.password_length) ||
++          (pending.enterprise && nw_control_put_u32(&b, NW_CONTROL_ATTR_AKM, WLAN_AKM_SUITE_8021X)) ||
+           (pending.frequency && nw_control_put_u32(&b, NW_CONTROL_ATTR_FREQUENCY, pending.frequency)) ||
+           (pending.has_bssid && nw_control_put(&b, NW_CONTROL_ATTR_BSSID, pending.bssid, ETH_ALEN));
+       }

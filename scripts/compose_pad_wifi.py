@@ -38,6 +38,7 @@ def compose(device: Path, output: Path):
     cfg = cfg.replace("    if (size == 4)", "    if ((size != 1 && size != 2 && size != 4) || o > 4096u-size || (o & (size-1))) return -1;\n    if (size == 4)")
     control = part("struct ControlClient {", "void wifiStack(volatile")
     (output / "PadAth12kCallbacks.inc").write_text(arena + alloc + firmware + cfg + control)
+    (output / "PadWifiLogin.h").write_bytes((device / "package/PadWifiLogin.h").read_bytes())
     (output / "WifiFirmware.c").write_text(network_source(device, "WifiFirmware.c"))
     # The donor's optional scheduler diagnostics depend on its BootUiTraceProbe.
     # Keep the traffic and stall counters on this board.

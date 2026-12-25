@@ -1,0 +1,15 @@
+--- a/userspace/driver_sheng.c
++++ b/userspace/driver_sheng.c
+@@ -226,9 +226,10 @@
+   u32 group = parameters->group_suite == WPA_CIPHER_NONE ? 0 : wpa_cipher_to_suite(WPA_PROTO_RSN, parameters->group_suite);
+   u32 akm = wpa_akm_to_suite(parameters->key_mgmt_suite);
+   u32 wpa_versions = 0;
+-  if (parameters->wpa_proto & WPA_PROTO_WPA)
++  /* An open network: the SME passes on the protocol of the network joined before it, and the kernel refuses that. */
++  if (pairwise && (parameters->wpa_proto & WPA_PROTO_WPA))
+     wpa_versions |= 1; /* NL80211_WPA_VERSION_1 */
+-  if (parameters->wpa_proto & WPA_PROTO_RSN)
++  if (pairwise && (parameters->wpa_proto & WPA_PROTO_RSN))
+     wpa_versions |= wpa_key_mgmt_sae(parameters->key_mgmt_suite) ? 4 : 2; /* NL80211_WPA_VERSION_3 : _2 */
+   if (sheng_begin(driver, &b, bytes, sizeof(bytes), NW_CONTROL_ASSOCIATE)) return -1;
+   if (nw_control_put(&b, NW_CONTROL_ATTR_BSSID, parameters->bssid, ETH_ALEN) ||

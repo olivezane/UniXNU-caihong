@@ -19,6 +19,11 @@ def rev(repo, spec):
     return subprocess.check_output(["git", "-C", repo, "rev-parse", spec], text=True).strip()
 if rev(module, "HEAD") != rev(sheng, "HEAD:drivers/Ath12kWifi"):
     raise SystemExit("Ath12kWifi does not match the sheng revision")
+# 802.1X (patches/wifi/module): macOS logs in, wpa_supplicant does the key handshake.
+sys.path.insert(0, str(root / "scripts"))
+from pad_wifi_module import stage
+patched = stage(root / "out/wifi-wcn7850/module")
+control_path = Path("src/nw_cfg80211_control.c")
 runtime_path = Path("shim/src/lx_rt.c")
 runtime_source = (module / runtime_path).read_text()
 poll_limit = "return g_irq_polling && maximum > 1 ? 1 : maximum;"
@@ -174,7 +179,7 @@ board_dp_rx.write_text(dp_rx_source.replace(old_dp_rx_find, new_dp_rx_find, 1))
 # selection to pin ui.frequency to 2.4 GHz 20 MHz. Apply a +20 dB preference for
 # strong 5 GHz BSSes (>= -78 dBm) so mac80211/ath12k negotiates 5 GHz 11ac/11ax 80/160 MHz.
 mainline_path = Path("src/nw_mainline.c")
-mainline_source = (module / mainline_path).read_text()
+mainline_source = (patched / mainline_path).read_text()
 old_join_pick = """  int best_signal = -200;
   for (unsigned i = 0; i < bss_count; i++) {
     const struct nw_bss_info *bss = &bsses[i];
@@ -278,11 +283,14 @@ overrides = (
     f"        src = Path({str(board_mainline)!r})\n"
     f"    elif src == module / {wifi_c_path.as_posix()!r}:\n"
     f"        src = Path({str(board_wifi_c)!r})\n"
+    f"    elif src == module / {control_path.as_posix()!r}:\n"
+    f"        src = Path({str(patched / control_path)!r})\n"
 )
 source = source.replace(job, overrides + job)
 source = source.replace(
     "keep.add('_nw_wifi_set_platform')",
-    "keep.update({'_nw_wifi_set_platform', '_opd2404_wifi_phy_info', '_opd2404_wifi_supported_freqs', '_opd2404_wifi_set_country'})",
+    "keep.update({'_nw_wifi_set_platform', '_opd2404_wifi_phy_info', '_opd2404_wifi_supported_freqs', '_opd2404_wifi_set_country', "
+    "'_opd2404_wifi_connect_enterprise', '_opd2404_wifi_login_state', '_opd2404_wifi_master_key'})",
 )
 os.environ.update(UNIXNU_XNU_ARCH="arm64e", UNIXNU_IOS_VERSION="27.0", UNIXNU_TOOLCHAIN=str(prefix))
 sys.path.insert(0, str(root / "sources/UniXNU/scripts"))

@@ -1,5 +1,5 @@
---- a/ShengEthernet.cpp	2026-11-22 03:47:39.883604064 +0900
-+++ b/ShengEthernet.cpp	2026-12-10 15:34:52.388939293 +0900
+--- a/ShengEthernet.cpp
++++ b/ShengEthernet.cpp
 @@ -30,6 +30,8 @@
  #include <IOKit/network/IOEthernetController.h>
  #include <IOKit/network/IOEthernetInterface.h>
@@ -19,7 +19,35 @@
  
  #define SHENG_SIOCSA80211 0x802869c8UL   // _IOW('i', 200, struct apple80211req)
  #define SHENG_SIOCGA80211 0xc02869c9UL   // _IOWR('i', 201, struct apple80211req)
-@@ -214,11 +217,39 @@
+@@ -87,11 +90,15 @@
+ class ShengWifiUserClient : public IOUserClient {
+     OSDeclareDefaultStructors(ShengWifiUserClient)
+     enum { kInputSize = 0x3c30, kRequestAt = 0x3c08, kDataAt = 8, kDataMax = 0x3c00 };
+-    bool administrator = false;
++    bool administrator = false, login = false;
+ public:
+     bool initWithTask(task_t owningTask, void *securityID, UInt32 type) override {
+         if (!IOUserClient::initWithTask(owningTask, securityID, type)) return false;
+         administrator = clientHasPrivilege(securityID, kIOClientPrivilegeAdministrator) == kIOReturnSuccess;
++        // eapolclient logs in as the user who joined a network. Apple's entitlement for it stands in for the privilege, for the requests below.
++        OSObject *entitled = copyClientEntitlement(owningTask, "com.apple.wlan.authentication");
++        login = entitled == kOSBooleanTrue;
++        OSSafeReleaseNULL(entitled);
+         return true;
+     }
+     IOReturn clientClose() override { terminate(); return kIOReturnSuccess; }
+@@ -130,7 +137,9 @@
+                 memcpy(input + kRequestAt + 24, &length, 4);
+             }
+             if ((set || code == SHENG_SIOCGA80211) && length <= kDataMax && sent <= kDataMax) {
+-                if (set && !administrator) result = kIOReturnNotPrivileged;
++                uint32_t type; memcpy(&type, input + kRequestAt + 16, 4);
++                // the master key, a scan, leaving the network
++                if (set && !administrator && !(login && (type == 3 || type == 10 || type == 22))) result = kIOReturnNotPrivileged;
+                 else {
+                     if (sent < length) memset(input + kDataAt + sent, 0, length - sent);   // what the caller did not send is zero
+                     result = static_cast<IOReturn>(handler(code, input + kRequestAt, input + kDataAt, length));
+@@ -214,11 +223,39 @@
  class ShengEthernet : public IOEthernetController {
      OSDeclareDefaultStructors(ShengEthernet)
      IOEthernetInterface *interface = nullptr;
@@ -59,7 +87,7 @@
      // The family's start waits for IOBSD unless the controller says not to; that wait needs IOResources matched, which it is not while
      // this controller, attached to IOResources, is being started there: a random boot deadlock (macOS-DroidVM 0855e2a, DroidVMEthernet).
      UInt32 getFeatures() const override { return kIONetworkFeatureNoBSDWait; }
-@@ -232,29 +263,91 @@
+@@ -232,29 +269,91 @@
          memcpy(out->bytes, address, sizeof address);
          return kIOReturnSuccess;
      }
@@ -170,7 +198,7 @@
      IOReturn setPromiscuousMode(bool) override { return kIOReturnSuccess; }
      IOReturn setMulticastMode(bool) override { return kIOReturnSuccess; }
      IOReturn setMulticastList(IOEthernetAddress *, UInt32) override { return kIOReturnSuccess; }
-@@ -266,7 +359,9 @@
+@@ -266,7 +365,9 @@
  
  bool ShengEthernet::start(IOService *provider)
  {
@@ -181,7 +209,7 @@
      OSDictionary *media = OSDictionary::withCapacity(1);
      // An IEEE 802.11 medium, as the interface's SIOCGIFMEDIA answer (the family answers from this dictionary).
      IONetworkMedium *auto1g = IONetworkMedium::medium(IOMediumType(kIOMediumIEEE80211Auto), 1000ULL * 1000 * 1000);
-@@ -278,16 +373,34 @@
+@@ -278,16 +379,34 @@
      setProperty("IOBuiltin", true);
      setProperty("IOClassNameOverride", "IO80211Controller");
      if (!attachInterface(reinterpret_cast<IONetworkInterface **>(&interface), false)) return false;
@@ -195,7 +223,7 @@
 +    interface->setProperty("CaihongWiFiOutputPull", true);
      // The daemons whose profiles allow the original Wi-Fi user client and that open this one.
 -    interface->setProperty("NativeSandboxGrantProcess", "airportd,sharingd,wifivelocityd");
-+    interface->setProperty("NativeSandboxGrantProcess", "airportd,sharingd,wifivelocityd,wifip2pd");
++    interface->setProperty("NativeSandboxGrantProcess", "airportd,sharingd,wifivelocityd,wifip2pd,eapolclient");
      interface->registerService();
      return true;
  }
@@ -218,7 +246,7 @@
      IOEthernetController::stop(provider);
  }
  
-@@ -303,16 +416,28 @@
+@@ -303,16 +422,28 @@
      sheng_ethernet_static_init();
      if (OSMetaClass::postModLoad(handle)) {sheng_ethernet_state = -3; thread_terminate(current_thread());}
      ShengEthernet *controller = OSTypeAlloc(ShengEthernet);
@@ -253,7 +281,7 @@
      OSSafeReleaseNULL(controller);
      thread_terminate(current_thread());
  }
-@@ -326,19 +451,18 @@
+@@ -326,19 +457,24 @@
  {
      ShengEthernet *controller = gController;
      if (!controller || !output) return false;
@@ -273,10 +301,16 @@
      ShengEthernet *controller = gController;
 -    if (controller && controller->enabled) controller->link(up);
 +    if (controller) controller->link(up);
++}
++// The key handshake after a login is done. eapolclient takes a general interest message of the interface's controller for it.
++extern "C" void opd2404_wifi_handshake_done(void)
++{
++    ShengEthernet *controller = gController;
++    if (controller) controller->messageClients(kIOMessageServicePropertyChange);
  }
  // The interface's ifnet: none until the network configuration has named the interface (IONetworkStack attaches it then).
  extern "C" ifnet_t sheng_ethernet_ifnet(void)
-@@ -347,6 +471,20 @@
+@@ -347,6 +483,20 @@
      return controller ? controller->bsdIfnet() : nullptr;
  }
  

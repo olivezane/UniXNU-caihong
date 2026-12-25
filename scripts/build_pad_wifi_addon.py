@@ -24,7 +24,9 @@ STOCK = {
 }
 
 def station_service(out, owner_trust, extra_hashes=()):
-    module = ROOT / "sources/UniXNU-sheng/drivers/Ath12kWifi"
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from pad_wifi_module import stage
+    module = stage(ROOT / "out/wifi-wcn7850/supplicant")
     work = ROOT / ".cache/pad-metal-linux"
     llvm = work / "llvm-apt/sysroot/usr"
     env = dict(os.environ, PATH=f"{work}/bin:{os.environ['PATH']}", PAD_METAL_BIN=str(work / "bin"),

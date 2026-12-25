@@ -65,9 +65,27 @@ constexpr unsigned kBootMsgCap = 64;
 struct BootMessage { unsigned seq; char line[128]; };
 BootMessage bootMessages[kBootMsgCap]{};
 unsigned bootCount, nextMessage = 1;
+// Everything the network side says, for hw.opd2404_wifi_log: a join has more lines than the ring above holds.
+constexpr unsigned kLogCap = 512;
+struct LogLine { unsigned seq; uint64_t ms; char line[148]; };
+LogLine *wifiLog;
+unsigned wifiLogCount;
 #include "PadAth12kCallbacks.inc"
 
+void keepLine(int level, const char *line) {
+    LogLine *log = __atomic_load_n(&wifiLog, __ATOMIC_ACQUIRE);
+    // The names of networks nearby stay out, and the receive counters, which come every few seconds.
+    if (!log || level > 6 || !strncmp(line, "wifi-net: scan result", 21) || !strncmp(line, "wifi: rx", 8)) return;
+    const unsigned seq = __atomic_add_fetch(&wifiLogCount, 1u, __ATOMIC_RELAXED);
+    LogLine &kept = log[(seq - 1) % kLogCap];
+    __atomic_store_n(&kept.seq, 0u, __ATOMIC_RELEASE);
+    kept.ms = pNow();
+    strlcpy(kept.line, line, sizeof(kept.line));
+    if (char *end = strchr(kept.line, '\n')) *end = 0;
+    __atomic_store_n(&kept.seq, seq, __ATOMIC_RELEASE);
+}
 void pLog(int level, const char *line) {
+    keepLine(level, line);
     const bool startup = __atomic_load_n(&runtimeStage, __ATOMIC_RELAXED) < 4 || nw_wifi_stats.stage < 4;
     const bool joinProgress = !strncmp(line, "wifi-net: auto join ", sizeof("wifi-net: auto join ") - 1) ||
         !strncmp(line, "wifi-net: no Ethernet controller", sizeof("wifi-net: no Ethernet controller") - 1);
@@ -75,6 +93,7 @@ void pLog(int level, const char *line) {
         !strncmp(line, "wifi-net: join", 14) ||
         !strncmp(line, "wifi-net: link", 14) ||
         !strncmp(line, "wifi-net: leave", 15) ||
+        !strncmp(line, "wifi-net: login", 15) ||
         !strncmp(line, "wifi-net: power", 15) ||
         !strncmp(line, "wifi-net: dhcp", 14) ||
         !strncmp(line, "wifi-net: switching", 19) ||
@@ -341,8 +360,25 @@ extern "C" unsigned opd2404_wifi_report(char *text, size_t room) {
 extern "C" unsigned opd2404_wifi_sysctl_report(char *text, size_t room) {
     return formatWifiReport(text, room, false, 24);
 }
+// One kept line; the first one held is count - 511. Zero: not held (any more).
+extern "C" unsigned opd2404_wifi_log_count(void) { return __atomic_load_n(&wifiLogCount, __ATOMIC_ACQUIRE); }
+extern "C" unsigned opd2404_wifi_log_line(unsigned seq, char *text, size_t room) {
+    LogLine *log = __atomic_load_n(&wifiLog, __ATOMIC_ACQUIRE);
+    if (!log || !seq) return 0;
+    const LogLine &kept = log[(seq - 1) % kLogCap];
+    if (__atomic_load_n(&kept.seq, __ATOMIC_ACQUIRE) != seq) return 0;
+    char copy[sizeof(kept.line)]; memcpy(copy, kept.line, sizeof(copy)); copy[sizeof(copy) - 1] = 0;
+    const uint64_t ms = kept.ms;
+    if (__atomic_load_n(&kept.seq, __ATOMIC_ACQUIRE) != seq) return 0;
+    const int n = snprintf(text, room, "%u %llu.%03u %s\n", seq, (unsigned long long)(ms / 1000), unsigned(ms % 1000), copy);
+    return n > 0 && size_t(n) < room ? unsigned(n) : 0;
+}
 extern "C" void opd2404_wifi_start() {
     setStage(1);
+    if (!wifiLog) {
+        LogLine *log = static_cast<LogLine *>(IOMallocData(sizeof(LogLine) * kLogCap));
+        if (log) { bzero(log, sizeof(LogLine) * kLogCap); __atomic_store_n(&wifiLog, log, __ATOMIC_RELEASE); }
+    }
     auto map = [](uint32_t address, unsigned bytes) -> IOMemoryMap * {
         auto *region = IODeviceMemory::withRange(address, bytes);
         auto *mapping = region ? region->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;

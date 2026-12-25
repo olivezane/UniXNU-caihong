@@ -114,6 +114,8 @@ extern int opd2404_pogo_set_power(int32_t) __attribute__((weak_import));
 extern unsigned opd2404_bluetooth_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_wifi_power_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_wifi_sysctl_report(char *, size_t) __attribute__((weak_import));
+extern unsigned opd2404_wifi_log_count(void) __attribute__((weak_import));
+extern unsigned opd2404_wifi_log_line(unsigned, char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_watchdog_report(char *, size_t) __attribute__((weak_import));
 extern int opd2404_watchdog_arm_sec(int) __attribute__((weak_import));
 extern int opd2404_watchdog_trigger_test(int) __attribute__((weak_import));
@@ -991,6 +993,28 @@ pad_wifi_status SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_wifi_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, pad_wifi_status, "A", "OPD2404 WCN7850 ath12k runtime, DP ring and recent log status");
+
+/* The last 512 messages, one line each: number, seconds since the start without sleep, text. */
+static int
+pad_wifi_log SYSCTL_HANDLER_ARGS
+{
+    char line[200];
+    unsigned count = opd2404_wifi_log_count && opd2404_wifi_log_line ? opd2404_wifi_log_count() : 0;
+    int error = 0;
+    if (req->oldptr == USER_ADDR_NULL) {
+        /* Room for lines added before the second call. */
+        return SYSCTL_OUT(req, NULL, 520 * sizeof(line));
+    }
+    for (unsigned seq = count > 512 ? count - 511 : 1; seq <= count && !error; seq++) {
+        unsigned length = opd2404_wifi_log_line(seq, line, sizeof(line));
+        if (length) {
+            error = SYSCTL_OUT(req, line, length);
+        }
+    }
+    return error ? error : SYSCTL_OUT(req, "", 1);
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_wifi_log, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, pad_wifi_log, "A", "OPD2404 WCN7850 messages of the network side");
 
 /* Batch 1 + Batch 2 telemetry & live A/B switches */
 uint64_t opd2404_aks_stats[6];
