@@ -18,12 +18,16 @@
 
 原始记录在 `out/logs/health/`（不进 git）。开机约 6 分钟，用户正在用 Firefox。按价值排序：
 
-1. **缺官方的占位程序 `unixnu-absentd`（已补进镜像，还没在平板上跑过）。** 内核的 `deny-exec` 默认不让 `mobileactivationd`（设备激活，要安全隔区）和 `cryptexd` 运行，这是官方的设计，不是 26C91 带来的。官方另有占位程序代替它们启动，立刻回绝来问的程序；
+1. **缺官方的占位程序 `unixnu-absentd`（已补，平板上重试停了）。** 内核的 `deny-exec` 默认不让 `mobileactivationd`（设备激活，要安全隔区）和 `cryptexd` 运行，这是官方的设计，不是 26C91 带来的。官方另有占位程序代替它们启动，立刻回绝来问的程序；
    没有它就是 EPERM，launchd 每 10 秒各重试一次（记录里每分钟 12 次 `xpcproxy status=78`），而且来问的请求一直排队，没有回音（官方注释：`mdmclient` 因此永远等下去）。
    我们的附加包里只有 `unixnu-wpa_supplicant` 和 `unixnu-coverd`。breezeczz 有 `scripts/build_pad_absentd.py`，但公开的脚本里没有地方调用它，他的镜像带没带不知道。
    **和苹果账号的关系只是猜测**：登录流程可能会问 `mobileactivationd`，没有证据；账号目前是在苹果那边被锁。
    补法：`build_first_boot.sh` 运行他的 `build_pad_absentd.py`（拆成编译、链接两步，和 `build_pad_coverd.py` 一样，否则找不到头文件），`stage_pad_dualmode.py --absentd` 放进附加包并加入信任清单，`check_first_boot.py` 核对。
-   镜像 `out/candidates/20261225-1359-absentd/`（同时带 Firefox 的两项修复，检查全部通过）。上平板后要看：`launchctl print system/com.apple.mobileactivationd` 是运行状态，`xpcproxy status=78` 不再出现。
+   镜像 `out/candidates/20261225-1359-absentd/`（同时带 Firefox 的两项修复，检查全部通过）。
+   **平板结果（14:09 临时启动）：目的达到，但方式和官方设想的不同。** 占位程序一启动就被 AMFI 杀掉：它以系统服务的身份启动（launch type 1），却不是苹果的程序（`Launch Constraint Violation (enforcing)`，`c[8]p[1]m[1]e[6]`）。
+   launchd 因此把两个服务移除（`removing service`），之后来问的 `akd`、`mdmclient`、`fairplaydeviceidentityd` 立刻得到“没有这个服务”，每 10 秒的重试停了（之前每分钟 12 次 `status=78`，之后 0）。
+   代价是每次开机多两份 `unixnu-absentd` 崩溃报告。要让它活下来，得在内核里为它放宽启动约束，或用 `no-lc=1` 全部关掉；没有必要，不做。官方新版（`733ec93`）也没有处理。
+   复测：Firefox 网页进程 0 次崩溃，滚动 12 张照片缺块 0，深度测试 60 项 0 错，`tablet_surface_check.sh` 0 张不完整，存储错误 0，显卡复位 0。
 2. **IOSurface 刷日志**：`SID: 0x0 ... buffer->fClientTask = 0x0 not found`，13:49–13:50 共 8874 条，间隔 8.3 毫秒，即每次屏幕刷新一条，其他时间几乎没有。`logd` 同时占 12.7 % 处理器。我们的代码里没有直接的查找，来源没有查到。
 3. **温度**：用 Firefox 时处理器瞬时 67–95 °C，开机以来最高 98.4 °C，电池 40.0 °C，`over=0`。降频曲线是他的原样。同时有系统的照片分析和索引，没有量过不忙时的温度。
 4. `power-guard` 每 15 秒起十几个小进程，可以合并；10 分钟共用 0.41 秒处理器时间，收益小。
