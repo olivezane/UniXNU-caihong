@@ -58,6 +58,11 @@ if ! grep -q 'Photo Booth stills' $WORK/native-metal/objc/NativeAdrenoMetalV2/Na
     git -C $WORK/native-metal apply $PWD/patches/native-metal/surface-read-after-scheduled.patch
     rm -f $METAL/plugin-build.json
 fi
+# Firefox: neighbouring layers of a page had the same depth, because OpenGL's depth was converted twice.
+if ! grep -q nm_v2_gl_clip_depth $WORK/native-metal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm; then
+    git -C $WORK/native-metal apply $PWD/patches/native-metal/opengl-depth-once.patch
+    rm -f $METAL/plugin-build.json
+fi
 [ -f $METAL/plugin-build.json ] || python3 scripts/build_pad_native_metal_r3.py --source .cache/pad-metal-linux/native-metal
 python3 scripts/build_pad_coverd.py
 python3 scripts/build_base_addon.py

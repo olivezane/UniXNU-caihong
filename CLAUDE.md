@@ -83,6 +83,10 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
   `HEAP_CHECK_DRIVER` in `scripts/tablet_heap_check.sh`.
 - `patches/native-metal/surface-read-after-scheduled.patch`: a program that draws a picture and reads it at once gets all of it. Without it Photo Booth saves
   pictures with black parts. The old port had this fix; keep it whenever the driver changes. Test: `scripts/tablet_surface_check.sh`.
+- `patches/native-metal/opengl-depth-once.patch`: OpenGL's depth was converted twice on macOS, so neighbouring layers of a Firefox page tied and
+  flickered. Test: `scripts/tablet_gl_depth_check.sh [BUNDLE]`. Drop it when the driver has the fix.
+- `patches/xnu/opd2404-exec-firmlink-path.patch`: programs that LaunchServices starts as `/System/Volumes/Data/Applications/...` run as `/Applications/...`, as
+  on a Mac. Without it Firefox's web processes cannot read their own files and end after a second.
 - `patches/xnu/upstream-macos-gpu-bundles-sandbox-map.patch`: official UniXNU patch (2026-12-21), unchanged. Our UniXNU is older than it. Apple's sandbox
   rules do not let `com.apple.WebKit.GPU` load a driver from `/Library/GPUBundles`, so Safari drew without the GPU. The patch skips that one check
   for the driver's own protected files; the code signature is still checked. Off with `gpu-bundle-mmap=0`. Drop it when `sources/UniXNU` has it.

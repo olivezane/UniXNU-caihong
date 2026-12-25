@@ -37,3 +37,4 @@ upstream-macos-gpu-bundles-sandbox-map.patch
 opd2404-repair-roleaccount-staging.patch
 upstream-native-rodata-segment.patch
 opd2404-pmap-batch-wimg-flush.patch
+opd2404-exec-firmlink-path.patch

@@ -1,0 +1,76 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -11686,6 +11686,7 @@
+     NMV2ShaderBinarySlab *_fsShaderSlab; // nm03 P0-3: retains parent FS shader slab
+     NMV2StateSegmentSlab *_sdsSlab;      // nm04a Pillar 2: pre-compiled CP_SET_DRAW_STATE group 0 BO
+     BOOL _openGLModeEnabled;
++    BOOL _openGLClipDepth;   // the vertex shader leaves depth in OpenGL's [-1, 1]
+     uint64_t _sdsVa;
+     uint64_t _sdsEpoch;                  // #912 P1-4: matches NMV2DeviceState::_smallBufEpochAtomic
+     uint32_t _sdsDwords;
+@@ -11813,6 +11814,15 @@
+ @property(readonly, nullable) NSString *label;
+ @end
+ 
++// Does the viewport have to convert depth from OpenGL's [-1, 1]? Without a pipeline yet: as the platform's shaders have it.
++static inline BOOL nm_v2_gl_clip_depth(BOOL passOpenGLMode, NMV2RenderPipelineState *pso) {
++#if TARGET_OS_OSX
++    return pso && pso->_openGLClipDepth && (passOpenGLMode || pso->_openGLModeEnabled);
++#else
++    return passOpenGLMode || (pso && pso->_openGLModeEnabled);
++#endif
++}
++
+ static inline BOOL nm_v2_f32_bits_eq(float a, float b) {
+     uint32_t ua = 0u, ub = 0u;
+     memcpy(&ua, &a, sizeof(ua));
+@@ -35838,8 +35848,8 @@
+     if (_pipeline == pso) {
+         return;
+     }
+-    const BOOL prevEffGl = (_passOpenGLModeEnabled || (_pipeline && _pipeline->_openGLModeEnabled));
+-    const BOOL newEffGl = (_passOpenGLModeEnabled || pso->_openGLModeEnabled);
++    const BOOL prevEffGl = nm_v2_gl_clip_depth(_passOpenGLModeEnabled, _pipeline);
++    const BOOL newEffGl = nm_v2_gl_clip_depth(_passOpenGLModeEnabled, pso);
+     _pipeline = pso;
+     nm_v2_cb_retain_fast(_cmdBuf, pso);
+     _pipelineStateDirty = YES;
+@@ -35928,7 +35938,7 @@
+     const uint32_t vpCount = (_viewportCount > 0 && _viewportCount <= kNMV2MaxViewports) ? _viewportCount : 1u;
+     const uint32_t scCount = (_scissorCount > 0 && _scissorCount <= kNMV2MaxViewports) ? _scissorCount : 1u;
+     const uint32_t count = (vpCount >= scCount) ? vpCount : scCount;
+-    const BOOL effectiveOpenGLMode = (_passOpenGLModeEnabled || (_pipeline && _pipeline->_openGLModeEnabled));
++    const BOOL effectiveOpenGLMode = nm_v2_gl_clip_depth(_passOpenGLModeEnabled, _pipeline);
+     const uint32_t vpFlags = effectiveOpenGLMode ? NM_V2_VIEWPORT_DEPTH_CLIP_NEG1_TO_1 : 0u;
+     NmV2ViewportScissorEntry entries[kNMV2MaxViewports]{};
+     for (uint32_t i = 0; i < count; ++i) {
+@@ -36647,7 +36657,7 @@
+         }
+     }
+ 
+-    const BOOL effectiveOpenGLMode = (_passOpenGLModeEnabled || (_pipeline && _pipeline->_openGLModeEnabled));
++    const BOOL effectiveOpenGLMode = nm_v2_gl_clip_depth(_passOpenGLModeEnabled, _pipeline);
+     if (_viewportScissorDirty) {
+         const uint32_t vpCount = (_viewportCount > 0 && _viewportCount <= kNMV2MaxViewports) ? _viewportCount : 1u;
+         const uint32_t scCount = (_scissorCount > 0 && _scissorCount <= kNMV2MaxViewports) ? _scissorCount : 1u;
+@@ -46807,10 +46817,18 @@
+         ext2.ext2_flags |= NM_V2_RP_EXT2_LOGIC_OP_ENABLE |
+                            ((logicOpCode & 0xFu) << NM_V2_RP_EXT2_LOGIC_OP_SHIFT);
+     }
+-    if (openGLModeEnabled) {
++    pso->_openGLModeEnabled = openGLModeEnabled;
++#if TARGET_OS_OSX
++    // macOS: libGLDPlugin (GLIR type 1) already converts depth from [-1, 1] to [0, 1] in the vertex shader, and the GL renderer's own Metal shaders use
++    // [0, 1]. Converting again in the viewport squeezed depth into [0.5, 1] and lost a bit: neighbouring layers of a Firefox page tied. Only GLESIR
++    // (type 3) needs the viewport.
++    pso->_openGLClipDepth = vsFn->_glirBitcodeType == 3u;
++#else
++    pso->_openGLClipDepth = YES;
++#endif
++    if (openGLModeEnabled && pso->_openGLClipDepth) {
+         ext2.ext2_flags |= NM_V2_RP_EXT2_DEPTH_CLIP_NEG1_TO_1;
+     }
+-    pso->_openGLModeEnabled = openGLModeEnabled;
+     pso->_ext2 = ext2;
+     pso->_hasExt2 = YES;
+     pso->_fsPrefetch = fsFn->_fsPrefetch;

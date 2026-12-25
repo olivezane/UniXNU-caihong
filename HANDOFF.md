@@ -3,6 +3,21 @@
 规矩、和 breezeczz 的差别、当前结论在 `CLAUDE.md`。这里只放过程：试过什么、看到什么、排除了什么。新的写在最上面。
 时间是电脑时间。没写"用户看到"的，都是从日志或计数读出来的。
 
+## Firefox 界面一直闪烁（2026-12-25 下午，两个原因都已找到并修正，还没启动过新镜像）
+
+用单独的临时配置在平板上复现（`--marionette`，Firefox 用 ctypes 给自己的窗口拍照，不需要屏幕录制权限；画面拿到电脑上比较）。
+
+1. **显卡驱动把 OpenGL 的深度换算了两遍。** 滚动时每个 1024×512 的绘图块都少画几层，位置一直变。用处理器绘图（`gfx.webrender.software`）完全正确；相邻两层的嵌套方框页面里奇偶层交替丢失。
+   - macOS 自带的 OpenGL 转译器（libGLDPlugin，GLIR 类型 1）在顶点着色器里已经把深度从 [-1, 1] 换到 [0, 1]。官方 NativeMetal 12-05 为 iPad 的 OpenGL ES 加的换算（`304d671`，视口再换一次）在 macOS 上也生效，
+     深度被压到 [0.5, 1]，少一位，Firefox 相邻两层相等，下层盖住上层。Safari 不用 OpenGL，所以没有这个问题。
+   - 修法：macOS 上只有类型 3（GLESIR）才在视口换算，`patches/native-metal/opengl-depth-once.patch`。
+   - 测试 `scripts/tablet_gl_depth_check.sh [驱动]`（不用重启就能试新驱动，靠 `scripts/tablet/gl_driver.m`）：旧驱动 60 项错 57 项，新驱动 0 项。
+     新驱动上 `tablet_heap_check.sh 150` 3023 次核对 0 错，`tablet_surface_check.sh` 2839 张图 0 张不完整。
+2. **网页子进程全部在约 1 秒后退出**（`Omnijar::Init failed: NS_ERROR_FILE_CORRUPTED`，用户的配置里积了 97 次），Firefox 不停地重启它们。文件没有坏，签名和多次读取都一致。
+   - 系统的程序登记库（LaunchServices）把数据卷里的程序都记成 `/System/Volumes/Data/Applications/...`，因为我们的数据卷在另一个 APFS 容器里，官方特意不设 `MNT_EXT_ROOT_DATA_VOL`。程序坞和 `open` 都用这个路径启动。
+     Firefox 用它写网页进程的沙盒规则，内核按 `/Applications/...` 比较，于是读不了自己的文件。同一个 Firefox 从 `/Applications` 启动，全部子进程正常，网页能打开。
+   - 修法：内核启动程序时，如果长路径和短路径是同一个文件，就用短路径，`patches/xnu/opd2404-exec-firmlink-path.patch`。其他带沙盒的程序也可能受益，没有逐个查。
+
 ## 开放网络和企业网络连不上，苹果账号登录不了（2026-12-25 下午，两个网络在平板上已通，13:00 已刷入）
 
 - **刷入**：13:00 用户同意后刷入启动区，从内部存储启动，数据区还在，运行中的 `wpa_supplicant` 与镜像一致，热点自动连上。存档 `out/known-good/20261225-1246-wifi-login/`。
