@@ -158,8 +158,8 @@ there, not here**; this file keeps only rules, differences and current conclusio
 
 - **Goal set by the owner on 2026-12-24:** as usable as his v519 on his tablet. Fix what differs because of the firmware and the kept partition table.
   The list of differences is in `HANDOFF.md`.
-- **Installed since 2026-12-25 12:00:** macOS 27.3.1 (26C91), `out/known-good/20261225-1130-26c91/`, for CVE-2026-114015. `userdata-boot.img` in there fits this
-  system only; the images named below belong to 26C62 and need its system back first (`HANDOFF.md`).
+- **Installed since 2026-12-25 13:00:** `out/known-good/20261225-1246-wifi-login/` (open and WPA Enterprise networks) on macOS 27.3.1 (26C91), which came at 12:00 with
+  `20261225-1130-26c91/` for CVE-2026-114015. The `userdata-boot.img` of these two fits this system only; the images named below belong to 26C62 and need its system back first (`HANDOFF.md`).
 - **Before that, on 26C62:** `out/known-good/20261225-0010-keep-picture/`: his defaults for UFS multi-queue, encryption, 9 V charging and USB power, plus
   the magnetic keyboard, camera, microphone, Photo Booth and speaker level fixes, the standby changes and the kept picture. To install a boot area: `fastboot flash userdata userdata-boot.img` (root
   and data stay), then `fastboot boot boot.img`. Earlier ones, kept to go back: `20261224-2315-photo-volume`, `20261224-2250-keyboard-camera`, `20261224-2205-his-original`, `20261224-2129-safari-gpu`.
