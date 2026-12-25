@@ -1,6 +1,6 @@
 # UniXNU 设备适配 · 一加平板 Pro（OPD2404），只装 macOS
 
-在一加平板 Pro（OPD2404 / caihong，骁龙 8 Gen 3，Adreno 750）上运行 macOS 27.3（26C62）。基于 [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong)
+在一加平板 Pro（OPD2404 / caihong，骁龙 8 Gen 3，Adreno 750）上运行 macOS 27.3.1（26C91）。基于 [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong)
 （`83d6ea5`，v519），驱动和绝大部分工作都是他的。技术细节见[他的 README](https://github.com/breezeczz/UniXNU-caihong/blob/main/README.md) 和 [docs/](docs/)。
 
 ## 和他的版本有什么不同
@@ -24,7 +24,7 @@
 
 ## 编译
 
-需要 Linux、[toolchain/](toolchain/) 里的 arm64e 编译器、`sources/` 下的官方源码、macOS 26C62 的 IPSW，以及从**自己这台平板**的固件包里取出的文件
+需要 Linux、[toolchain/](toolchain/) 里的 arm64e 编译器、`sources/` 下的官方源码、macOS 26C91 的 IPSW，以及从**自己这台平板**的固件包里取出的文件
 （清单和哈希见 [proprietary-files.txt](proprietary-files.txt)）。这些都不在仓库里。源码版本见 [CLAUDE.md](CLAUDE.md) 的 Build inputs。
 
 ```bash
