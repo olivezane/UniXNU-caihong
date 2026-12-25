@@ -3,16 +3,16 @@
 规矩、和 breezeczz 的差别、当前结论在 `CLAUDE.md`。这里只放过程：试过什么、看到什么、排除了什么。新的写在最上面。
 时间是电脑时间。没写"用户看到"的，都是从日志或计数读出来的。
 
-## 苹果账号：iCloud 提示 “unsupported device”（2026-12-25 下午，用户报告，日志还没取到）
+## 苹果账号：认证成功，iCloud 服务器拒绝这台设备（2026-12-25 13:59，平板日志）
 
-- 用户用一个没有锁定的账号登录，提示 iCloud unsupported device。当时运行的是哪个镜像不知道，平板连不上 SSH，所以**下面的原因是推断**。
-- 镜像里的身份（从 `boot.fat` 的 `.adt` 读出）：`model=OPD2404`、`target-type=caihong`、产品名 OnePlus Pad Pro、序列号 `OPD` 加平板自己的编号，都和 breezeczz 一样。只有几个供程序选兼容资源的字段写 `Mac17,11` / `Mac17,7`。
-  苹果不认识这个型号和序列号，所以拒绝 iCloud 是最可能的解释。
-- 不像是一次性密码数据（Anisette）的问题：那种情况官方 sheng 记录的是 AuthKit -43004，而我们 12-24 已经通过了密码验证。sheng 用 `vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd` 解决它，我们的 `vmm-hide` 只有 `corebrightnessd,Weather`。
-  官方写的是“Apple ID 登录完成”，没有说 iCloud。nuwa 在 iCloud 的 `signin/v2/login` 得到 HTTP 400、原因 3005，那是另一个系统版本，不能直接套用。
-- **不做**：把型号、序列号换成真 Mac 的，或伪造设备证明。
-- 下一步：平板连上后取 `akd`、`accountsd`、`AppleAccount` 相关日志，看是哪个请求被拒绝、原因代码是多少。记录里不要写账号。
-- breezeczz 的 `porting.toml` 提到他的 V11 候选版不带 `absentd`，没有说原因。官方默认带。
+用户用一个没有锁定的账号在系统设置里登录，提示 iCloud unsupported device。运行的是 `20261225-1350-firefox`（没有 `absentd`）。平板没有重启，之前连不上 SSH 时系统一直在运行（uptime 连续）。
+- 13:58:57 密码验证，13:59:02 `Successful SRP`，苹果要求 `repair`，用户走完它的页面，13:59:11 得到全部登录令牌，`Completed Apple Account Auth, starting service sign in`。**12-24 停在 -7003 的那一步这次通过了。**
+- 13:59:12 开始 iCloud 登录（`AALoginAccountRequest`）。iCloud 自己的设备签名（`InitializeAbsinthe`）完成，错误 0。
+- 13:59:14 服务器回 **HTTP 409**，系统记为 `Forbidden`、`com.apple.appleaccount` 错误 403，然后弹出提示。提示的文字在服务器的回应里，日志不显示。
+- 设备证明（BAA）每次都失败：没有安全隔区，`SecKeyCreateRandomKey_ios` -26275，`mobileactivationd` 不运行。系统自己写着 `Anisette succeeded, but BAA failed ... Not blocking`，所以登录认证不受影响。
+- **结论**：请求正常送到，是苹果的服务器按设备身份拒绝。它看的是型号、序列号还是缺少的证明，从日志看不出来；三者都只能靠伪造通过，**不做**。`absentd` 改变不了这一点。
+- 镜像里的身份：`model=OPD2404`、序列号 `OPD` 加平板自己的编号，和 breezeczz 一样；只有几个供程序选兼容资源的字段写 `Mac17,11` / `Mac17,7`。官方 sheng 写的是“Apple ID 登录完成”，没有提 iCloud。
+- 没试过：在 App Store 里单独登录。它不走 iCloud 这一步。
 
 ## 日志检查（2026-12-25 13:50，临时启动的 `20261225-1350-firefox`，只读，什么都没改）
 
