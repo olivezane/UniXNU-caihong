@@ -92,7 +92,7 @@ def main():
     absentd = json.loads((ROOT / "out/power-caihong/absentd/report.json").read_text())
     check("the stand-in for blocked services is trusted", bytes.fromhex(absentd["cdhash"]) in trusted)
     check("the kernel looks for the stand-in", b"/private/var/ngpu/bin/unixnu-absentd" in ram["kernel.macho"])
-    check("the three blocked services", b"/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/usr/libexec/seputil" in ram["kernel.macho"])
+    check("only the two blocked services", b"/usr/libexec/mobileactivationd,/usr/libexec/cryptexd\0" in ram["kernel.macho"])
     check("the reason of a restart", b"PADBTPAN" in ram["kernel.macho"] and b"power chip: no log" in ram["kernel.macho"])
     diagnostics = [name for name in (b"opd2404_dpu_region", b"opd2404_touch_inject", b"opd2404_gpu_sync") if name in ram["kernel.macho"]]
     check("no screen diagnostics in the kernel", not diagnostics, diagnostics or "")

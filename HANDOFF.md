@@ -16,17 +16,20 @@
 - **长按电源键强制重启会让芯片断电，记录从头开始**，第一条是 `full-reset=c000(power-was-gone)`，之后开机原因里有 `power-key`。19:54 用户按键进 fastboot 后，原厂 Linux 和我们都读到这个样子。电池耗尽应该也会这样（没有见过）。
   代价：按键重启之前的记录就没有了，所以 14:36 那次从芯片里查不到。
 - 崩溃原文从启动区第 255 格读出，读过后把标记 `PADBTPAN` 改成 `PADBTPA0`，只报告一次。这一格从 14:28 刷入后没有清过，19:43 读到是空的，所以 **14:36 的重启没有留下内核崩溃记录**，和用户按键进 fastboot 相符。
-- 第一次（19:43）芯片读取失败：`step 5`，读第一个寄存器就出错。加上最多 3 次重试、依次试所有通道后，第二次（19:56）成功，内容和原厂 Linux 经 debugfs 读到的逐字节一致。**第一次为什么失败没有查明**（偶发，还是选错了通道）；现在成功时也写出用的通道。
+- 第一次（19:43）芯片读取失败：`step 5`，读第一个寄存器就出错。加上最多 3 次重试后，之后两次都成功，内容和原厂 Linux 经 debugfs 读到的逐字节一致。每块存储只有一个通道（63 和 64，所有者 4），所以不是选错通道，多半是偶发；没有再重现，原因没有查明。
+- **真实崩溃验证过**：20:05 第三个镜像崩溃，20:12 下一次开机自动读出原文并写进日志。
 - 对照方法：`pad_reader.py start`，`run 'dmesg | grep "PMIC PON"'`；原始字节在 `/sys/kernel/debug/regmap/0-00`（写 `address`、`count`，读 `data`；偏移 0x80 以上 nvmem 文件读不到）。记录在 `out/logs/pon-20261225/`（不进 git）。
 
 **服务：`launchctl disable` 不管用，改用内核的名单加占位程序。**
 - 试过在 launchd 里禁用 `prngseedd`、`mobileactivationd`、`cryptexd` 并去掉占位程序（`startup`、`startup2` 两个镜像）。`prngseedd` 照样运行：它由系统的定时任务触发，`bootout` 被 SIP 拒绝（错误 150）。
   另外两个看起来停了，其实是因为数据区里还留着旧的 `unixnu-absentd`（`/private/var/ngpu/bin`，换镜像不会删），19:56:56 还有它的崩溃报告。**所以那两次不能证明禁用有效。** 对方的机器能用这个办法，原因没有查。
-- 现在：占位程序恢复；`patches/xnu/opd2404-deny-exec-seputil.patch` 把 `/usr/libexec/seputil` 加进内核名单。系统里只有 `prngseedd` 用它（查过 26C91 的 LaunchDaemons 和 LaunchAgents）。它没有安全隔区可用，每次约 0.05 秒就退出，每 10 秒一次。
-  两个试验镜像留下的禁用设置，`startup.sh` 会撤掉一次。
-- 镜像 `out/candidates/20261225-2003-startup3/`，电脑上的检查全部通过，**还没在平板上运行**。要看：`prngseedd` 是否在第一次触发后被移除，`runs` 不再增加，三份 `unixnu-absentd` 崩溃报告是否就是全部代价。
+- **`seputil` 不能拦（第三个镜像 `20261225-2003-startup3`，开不了机，目录已标 `DOES-NOT-BOOT`）。** 把它加进内核的 `deny-exec` 名单后，平板直接重启，最后停在 recovery。
+  第 255 格：`userspace panic: boot task failure: data-protection - exited due to SIGKILL`。launchd 每次开机第 5 个启动的进程就是 `seputil`，做“数据保护”这一步，失败就崩溃。
+  当时只查了 LaunchDaemons 和 LaunchAgents，漏了 launchd 自己的启动任务；日志里 `pid=5 name=seputil` 和官方 `dizi` 的记录都写着。以后要拦一个程序，先在日志里查它全部的启动，尤其是编号很小的进程。
+- **结论**：占位程序恢复，只管 `mobileactivationd` 和 `cryptexd`。`prngseedd` 保持原样：每 10 秒起一个约 0.05 秒的小进程。
 
-**两次临时启动（都没有刷入）**：存储错误 0，显卡复位 0，Firefox 正常。
+**最终镜像 `out/candidates/20261225-2011-startup4/`（20:11 临时启动，没有刷入）**：两个服务移除，被拒绝的启动 1 次后不再重试；重启原因正常记录；试验留下的禁用设置已撤销（`startup.sh` 里那几行以后可以删）；
+存储错误 0，显卡复位 0，深度测试 60 项 0 错，`tablet_surface_check.sh` 的 `scheduled` 1212 张 0 张不完整，数据区还在（32 GB）。
 
 ## 可以参考的两个项目（2026-12-25，只在线读过，没有下载源码，也没有改我们的代码）
 

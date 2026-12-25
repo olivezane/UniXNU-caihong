@@ -65,7 +65,8 @@ if ! grep -q nm_v2_gl_clip_depth $WORK/native-metal/objc/NativeAdrenoMetalV2/Nat
 fi
 [ -f $METAL/plugin-build.json ] || python3 scripts/build_pad_native_metal_r3.py --source .cache/pad-metal-linux/native-metal
 python3 scripts/build_pad_coverd.py
-# Takes the place of mobileactivationd, cryptexd and seputil, which the kernel does not start (deny-exec): launchd then stops trying.
+# Takes the place of mobileactivationd and cryptexd, which the kernel does not start (deny-exec): launchd then stops trying.
+# Never add seputil (prngseedd): launchd needs it for the "data-protection" step of every start and panics without it.
 python3 scripts/build_pad_absentd.py
 python3 scripts/build_base_addon.py
 # The boot shim plus the Wi-Fi firmware, the network service and the CoreAudio plug-in for the speakers.

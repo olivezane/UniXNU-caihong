@@ -98,9 +98,10 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
 - Never wait with interrupts off: this kernel panics after 500 us of it (the old port had that check switched off on its command line).
 - `build_first_boot.sh` ends with his `stage_pad_dualmode.py` (keyboard cover service, NVRAM size, the policy of a Mac for programs).
 - `unixnu-absentd` (UniXNU's own, built by his `build_pad_absentd.py`, added with `stage_pad_dualmode.py --absentd`): takes the place of `mobileactivationd` and
-  `cryptexd`, which UniXNU's kernel refuses to start (`deny-exec`), and since `patches/xnu/opd2404-deny-exec-seputil.patch` also of `seputil` (`prngseedd`, needs a
-  Secure Enclave). Without it launchd tries again every 10 s. On the tablet AMFI kills it at once (launch constraint) and launchd then
-  removes the services, which has the same effect. Its crash reports at every start are normal. `launchctl disable` does not do the same (`HANDOFF.md`).
+  `cryptexd`, which UniXNU's kernel refuses to start (`deny-exec`). Without it launchd tries again every 10 s. On the tablet AMFI kills it at once (launch constraint) and launchd then
+  removes both services, which has the same effect: no retries, clients are refused at once. Its crash reports at every start are normal.
+- **Never add `seputil` to `deny-exec`**: the system does not start without it (boot task `data-protection`). `prngseedd` uses it too and ends every 10 s for want of a
+  Secure Enclave; that stays as it is. `launchctl disable` does not stop it either (`HANDOFF.md`).
 - `PadLastReset.inc`, `PadPowerLog.h` (test `tests/pad_power_log.cpp`): `hw.opd2404_last_reset`, why the tablet started again. It holds the power chip's own log of the
   last starts (only read; in words and as raw bytes) and the panic text of the last session. The panic record is marked as read (`PADBTPAN` becomes `PADBTPA0`) and
   stays readable with `pad_reader.py`. A restart forced with the power key empties the chip's log: it then begins with `power-was-gone`.
