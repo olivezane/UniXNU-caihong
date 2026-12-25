@@ -89,7 +89,7 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
 - `patches/native-metal/hdr-movie-formats.patch`: HDR movies (many 4K videos of web sites) were black, because the driver did not know the two pixel formats macOS reads
   them in. Test: `scripts/tablet_hdr_check.sh [BUNDLE]`. Drop it when the driver has the fix.
 - `patches/iris33/opd2404-guest-surfaces.patch`: a movie that is played again no longer keeps 150 MB (4K) each time in the decoding service. Since the image
-  `20261225-2236-movie-jump` (tried on the tablet, not flashed) it also gives back the pictures of a jump after about two seconds, and AV1 is no longer drained at a stop (it lost 50 pictures). Firefox itself holds up to 5.9 GB of pictures for some seconds while one jumps again and again. Test: `scripts/tablet_movie_jump.sh MOVIE`.
+  `20261225-2236-movie-jump` it also gives back the pictures of a jump after about two seconds, and AV1 is no longer drained at a stop (it lost 50 pictures). Firefox itself holds up to 5.9 GB of pictures for some seconds while one jumps again and again. Test: `scripts/tablet_movie_jump.sh MOVIE`.
 - `patches/xnu/opd2404-exec-firmlink-path.patch`: programs that LaunchServices starts as `/System/Volumes/Data/Applications/...` run as `/Applications/...`, as
   on a Mac. Without it Firefox's web processes cannot read their own files and end after a second.
 - `patches/xnu/upstream-macos-gpu-bundles-sandbox-map.patch`: official UniXNU patch (2026-12-21), unchanged. Our UniXNU is older than it. Apple's sandbox
@@ -183,8 +183,8 @@ there, not here**; this file keeps only rules, differences and current conclusio
 
 - **Goal set by the owner on 2026-12-24:** as usable as his v519 on his tablet. Fix what differs because of the firmware and the kept partition table.
   The list of differences is in `HANDOFF.md`.
-- **Installed since 2026-12-25 22:23:** `out/known-good/20261225-2214-hdr-fastboot3/` (HDR movies, Fastboot.app) on macOS 27.3.1 (26C91). Before it `20261225-2039-sandbox-video/` (hardware video decoding for programs in a sandbox), `20261225-2011-startup4/` (records why the tablet restarted; go back to it if the tablet restarts by itself), `20261225-1359-absentd/` (Firefox, the stand-in for blocked services),
-  `20261225-1246-wifi-login/` (open and WPA Enterprise networks) and, for CVE-2026-114015, `20261225-1130-26c91/`. The `userdata-boot.img` of these six fits this system only; the images named below belong to 26C62 and need its system back first (`HANDOFF.md`).
+- **Installed since 2026-12-25 22:51:** `out/known-good/20261225-2236-movie-jump/` (jumps in 4K movies) on macOS 27.3.1 (26C91). Before it `20261225-2214-hdr-fastboot3/` (HDR movies, Fastboot.app), `20261225-2039-sandbox-video/` (hardware video decoding for programs in a sandbox), `20261225-2011-startup4/` (records why the tablet restarted; go back to it if the tablet restarts by itself), `20261225-1359-absentd/` (Firefox, the stand-in for blocked services),
+  `20261225-1246-wifi-login/` (open and WPA Enterprise networks) and, for CVE-2026-114015, `20261225-1130-26c91/`. The `userdata-boot.img` of these seven fits this system only; the images named below belong to 26C62 and need its system back first (`HANDOFF.md`).
 - **Before that, on 26C62:** `out/known-good/20261225-0010-keep-picture/`: his defaults for UFS multi-queue, encryption, 9 V charging and USB power, plus
   the magnetic keyboard, camera, microphone, Photo Booth and speaker level fixes, the standby changes and the kept picture. To install a boot area: `fastboot flash userdata userdata-boot.img` (root
   and data stay), then `fastboot boot boot.img`. Earlier ones, kept to go back: `20261224-2315-photo-volume`, `20261224-2250-keyboard-camera`, `20261224-2205-his-original`, `20261224-2129-safari-gpu`.

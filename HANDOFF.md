@@ -3,10 +3,10 @@
 规矩、和 breezeczz 的差别、当前结论在 `CLAUDE.md`。这里只放过程：试过什么、看到什么、排除了什么。新的写在最上面。
 时间是电脑时间。没写"用户看到"的，都是从日志或计数读出来的。
 
-## 当前安装（2026-12-25 22:23）
+## 当前安装（2026-12-25 22:51）
 
-`out/known-good/20261225-2214-hdr-fastboot3/`（4K HDR、重播内存、Fastboot 应用），用户同意后把 `userdata-boot.img` 刷入启动区（最后写到 1 GiB，数据没动），从内部存储启动。
-HDR 检查全部 good，Fastboot 应用签名完整、开关可用，存储错误 0，没有崩溃记录。上一个版本是 `20261225-2039-sandbox-video`。
+`out/known-good/20261225-2236-movie-jump/`（跳转后内存更快放掉，AV1 停顿后继续放不丢帧），用户同意后把 `userdata-boot.img` 刷入启动区（最后写到 1 GiB，数据没动），从内部存储启动。
+跳转测试 400 帧和 270 帧都丢 0（`jump-flashed.txt`），HDR 检查全部 good，存储错误 0，没有崩溃记录。上一个版本是 `20261225-2214-hdr-fastboot3`（4K HDR、重播内存、Fastboot 应用）。
 `fastboot boot boot.img` 这条命令不返回，被超时终止，但平板正常启动。
 
 ## 点一下进 fastboot 的应用（2026-12-25 晚，**在平板上走通**）
@@ -27,7 +27,7 @@ HDR 检查全部 good，Fastboot 应用签名完整、开关可用，存储错�
 - 没有 AppKit：电脑上的链接环境里没有它，对话框用 `CFUserNotification`。
 - 平时在苹果菜单里选重启仍会进 recovery，这一点没有改。
 
-## 4K（HDR）视频黑屏、重播和跳转时解码器占内存（2026-12-25 晚，**黑屏和重播内存 22:23 刷入；跳转的改正在平板上试过，还没有刷入**）
+## 4K（HDR）视频黑屏、重播和跳转时解码器占内存（2026-12-25 晚，**黑屏和重播内存 22:23 刷入；跳转的改正 22:51 刷入**）
 
 用户：Firefox 放 4K 视频黑屏。日志、测试输出在 `out/logs/4k-20261225/`。现在的镜像是 `out/candidates/20261225-2214-hdr-fastboot3/`。
 
@@ -59,7 +59,7 @@ HDR 检查全部 good，Fastboot 应用签名完整、开关可用，存储错�
   2. **固件错误**：停顿 200 毫秒后驱动让解码器排空（`idle drain`）。AV1 排空后不从关键帧继续时，再送的数据一帧也没有出来，第二次排空时固件报错
      （`iris: system error`），丢 50 帧。H.264 那次的日志里没有排空，也没有错误。停 1.5 秒的测试里，AV1 没有画面留在解码器中，所以 AV1 不再排空；其他格式要等 200 毫秒既没有输入也没有输出才排空。
      VP9 没有测成（测试程序建不了会话，-12906），保持原样。
-  镜像 `out/candidates/20261225-2236-movie-jump/`，22:37 临时启动，**没有刷入**。结果（`jump-fourth.txt`、`jump-h264-fourth.txt`、`jump-firefox-fourth.txt`、`loop-firefox-fourth.txt`、`drop-and-curve.txt`）：
+  镜像 `out/candidates/20261225-2236-movie-jump/`，22:37 临时启动，22:51 刷入。结果（`jump-fourth.txt`、`jump-h264-fourth.txt`、`jump-firefox-fourth.txt`、`loop-firefox-fourth.txt`、`drop-and-curve.txt`）：
   - 测试程序：AV1 400 帧丢 0（之前丢 50），放手后回到 369 MB；H.264 208 MB。约 11 分钟里固件错误 0，送入 8812 帧，出来 8812 帧。
   - Firefox 跳一次：先升到 2.2 到 2.5 GB，约 5 秒后回到 0.8 GB。循环 4 秒短片 36 秒：固件错误 0（之前 2），丢 40 帧（之前 254），内存仍在 1 到 3.7 GB 之间。
   - 连续跳转（每 4 秒一次）的峰值没有降低，最高 5.9 GB。测试程序解码后马上放手时，从头到尾只用 12 个画面，所以多出来的画面应该是 Firefox 还拿着的；它的进程受保护，没能直接数。
