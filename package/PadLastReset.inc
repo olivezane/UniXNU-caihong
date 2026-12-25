@@ -19,7 +19,7 @@ static uint32_t padPowerLogRead(volatile uint32_t *ch, unsigned reg, uint8_t &va
     return 0;
 }
 
-// 0 or the step that failed; "why" then names every channel that was tried as APID/owner:status.
+// 0 or the step that failed; "why" names every channel that was tried as block=APID/owner:status.
 static int padReadPowerLog(PadPowerLog &log, char *why, size_t cap)
 {
     auto coreMap = padMapA750Mmio(0x0c400000ULL, 0x3000u);
@@ -68,7 +68,7 @@ static void padReadLastReset(void)
     } else {
         padPowerLogText(log, 6, text, 1024);
         used = strnlen(text, sizeof(text));
-        used += snprintf(text + used, sizeof(text) - used, "log %02x %02x %02x ", log.blocks, log.end, log.endBlock);
+        used += snprintf(text + used, sizeof(text) - used, "channels%s\nlog %02x %02x %02x ", why, log.blocks, log.end, log.endBlock);
         for (unsigned i = 0; padPowerLogValid(log) && i < (log.blocks + 1u) * kPadPowerLogBytes; ++i)
             used += snprintf(text + used, sizeof(text) - used, "%02x", log.ring[i]);
         used += snprintf(text + used, sizeof(text) - used, "\n");

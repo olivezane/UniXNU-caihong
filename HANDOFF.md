@@ -8,29 +8,24 @@
 用户同意后把 `20261225-1359-absentd` 的 `userdata-boot.img` 刷入启动区（只写前 1 GiB），从内部存储启动。占位程序和显卡驱动的校验值与镜像一致，数据区还在（19 GB），存储错误 0，显卡复位 0。
 存档 `out/known-good/20261225-1359-absentd/`。上一个版本是 `20261225-1246-wifi-login`。
 
-## 禁用反复重启的服务、记录重启原因（2026-12-25，镜像 `out/candidates/20261225-1940-startup/`）
+## 反复重启的服务、重启原因（2026-12-25 晚）
 
-**服务**：`package/startup/startup.sh` 每次开机用 `launchctl disable` 禁用 `prngseedd`、`mobileactivationd`、`cryptexd`。设置存在数据区，换回别的镜像也有效；从 `disabled-services` 删掉名字，下次开机会重新启用。
-- 首次启动时，正在两次重试之间的服务用 `bootout` 立即移除；系统可能拒绝，那就从下一次开机起生效。要看完整效果，得开机两次。
-- 不再需要占位程序 `unixnu-absentd`：两个脚本 `build_pad_absentd.py`、`stage_pad_dualmode.py` 恢复成 breezeczz 的原样，镜像里没有它了。
-- `watchdogd` 等在对方名单里但我们这里没有出问题的，不动。
+**重启原因：`hw.opd2404_last_reset`，已在平板上读到**，每次开机追加到 `/private/var/log/unixnu-last-reset.log`。
+- 电源芯片 PMK8550 自己记录每次开关机：设备树 `/soc/pmic-pon-log` 指向 `sdam@7400`、`sdam@7500`。每条 4 字节（状态、事件、2 字节数据），两块连成一个环，最多 58 条，约 6 次开机。格式的事实来自一加公开的 `pmic-pon-log.c`（GPL，只看格式，代码是自己写的）。只读，不写。
+- `off=watchdog-of-the-power-chip`：系统卡死，没有喂狗；`command-to-the-power-chip`：内核的紧急重启；`fault...`：供电或过热。`off=processor`（PS_HOLD）分不清正常重启和处理器自己的看门狗，要和崩溃记录、系统日志一起看。
+- **长按电源键强制重启会让芯片断电，记录从头开始**，第一条是 `full-reset=c000(power-was-gone)`，之后开机原因里有 `power-key`。19:54 用户按键进 fastboot 后，原厂 Linux 和我们都读到这个样子。电池耗尽应该也会这样（没有见过）。
+  代价：按键重启之前的记录就没有了，所以 14:36 那次从芯片里查不到。
+- 崩溃原文从启动区第 255 格读出，读过后把标记 `PADBTPAN` 改成 `PADBTPA0`，只报告一次。这一格从 14:28 刷入后没有清过，19:43 读到是空的，所以 **14:36 的重启没有留下内核崩溃记录**，和用户按键进 fastboot 相符。
+- 第一次（19:43）芯片读取失败：`step 5`，读第一个寄存器就出错。加上最多 3 次重试、依次试所有通道后，第二次（19:56）成功，内容和原厂 Linux 经 debugfs 读到的逐字节一致。**第一次为什么失败没有查明**（偶发，还是选错了通道）；现在成功时也写出用的通道。
+- 对照方法：`pad_reader.py start`，`run 'dmesg | grep "PMIC PON"'`；原始字节在 `/sys/kernel/debug/regmap/0-00`（写 `address`、`count`，读 `data`；偏移 0x80 以上 nvmem 文件读不到）。记录在 `out/logs/pon-20261225/`（不进 git）。
 
-**重启原因**：`hw.opd2404_last_reset`，每次开机追加到 `/private/var/log/unixnu-last-reset.log`。
-- 电源芯片 PMK8550 自己记录每次开关机：这台平板的设备树有 `/soc/pmic-pon-log`，指向 `sdam@7400`、`sdam@7500`。每条 4 字节（状态、事件、2 字节数据），两块存储连成一个环，最多 58 条，应该能容下最近几次开机。格式的事实来自一加公开的 `pmic-pon-log.c`（GPL，只看格式，代码是自己写的）。
-  - `off=power-key-held`：长按电源键；`watchdog-of-the-power-chip`：系统卡死，没有喂狗；`command-to-the-power-chip`：内核的紧急重启；`fault...`：供电或过热。
-  - `off=processor`（PS_HOLD）分不清正常重启和处理器自己的看门狗，要和崩溃记录、系统日志一起看。
-- 崩溃原文从启动区第 255 格读出，读过后把标记 `PADBTPAN` 改成 `PADBTPA0`，所以只报告一次，`pad_reader.py` 仍能读。
-- 只读电源芯片，不写。
-- **第一次启动时先看这个值**：环里可能还有 14:36 和更早几次重启，第 255 格里如果有 14:36 的崩溃也会在这里出现。所以这次不用先跑 `pad_reader.py`，但仍要在刷入之前看。
+**服务：`launchctl disable` 不管用，改用内核的名单加占位程序。**
+- 试过在 launchd 里禁用 `prngseedd`、`mobileactivationd`、`cryptexd` 并去掉占位程序（`startup`、`startup2` 两个镜像）。`prngseedd` 照样运行：它由系统的定时任务触发，`bootout` 被 SIP 拒绝（错误 150）。
+  另外两个看起来停了，其实是因为数据区里还留着旧的 `unixnu-absentd`（`/private/var/ngpu/bin`，换镜像不会删），19:56:56 还有它的崩溃报告。**所以那两次不能证明禁用有效。** 对方的机器能用这个办法，原因没有查。
+- 现在：占位程序恢复；`patches/xnu/opd2404-deny-exec-seputil.patch` 把 `/usr/libexec/seputil` 加进内核名单。系统里只有 `prngseedd` 用它（查过 26C91 的 LaunchDaemons 和 LaunchAgents）。它没有安全隔区可用，每次约 0.05 秒就退出，每 10 秒一次。
+  两个试验镜像留下的禁用设置，`startup.sh` 会撤掉一次。
 
-电脑上的测试：`tests/pad_power_log.cpp`、`tests/startup.sh`、`check_first_boot.py` 全部通过。
-
-**第一次临时启动（19:43，`20261225-*-startup`，没有刷入）**：
-- `mobileactivationd`、`cryptexd` 当场移除，`status=78` 为 0，新系统没有新的崩溃报告。`prngseedd`（运行的是 `seputil`，要安全隔区）launchd 不让移除，仍每 10 秒一次；三个都已记为 disabled，下次开机生效。
-- 第 255 格没有崩溃记录。它从 14:28 刷入后没有清过，所以 **14:36 的重启没有留下内核崩溃记录**，和用户按键进 fastboot 相符。
-- 电源芯片读取失败：`no log, step 5`，即 `0x7445` 读不出来。同一总线上的看门狗和按键读取正常。原因还不知道，下一个镜像会写出每个通道的状态。
-  `pad_reader` 的原厂 Linux 带着原厂的 `pmic-pon-log.ko`，`dmesg | grep "PMIC PON log"` 可以对照。
-- 存储错误 0，显卡复位 0，Firefox 子进程都在。
+**两次临时启动（都没有刷入）**：存储错误 0，显卡复位 0，Firefox 正常。
 
 ## 可以参考的两个项目（2026-12-25，只在线读过，没有下载源码，也没有改我们的代码）
 

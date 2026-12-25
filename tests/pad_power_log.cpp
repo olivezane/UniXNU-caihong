@@ -40,6 +40,14 @@ int main()
     expect(1, "start -0: fault0=voltage-too-low,too-hot fault2=voltage-too-high fault3=02 full-reset=0020(watchdog) regulator-fault on=short-power-loss\n");
     open(1, 0); start(0x87); add(4, 6, 0x83); add(4, 7, 1); start(0x1234);
     expect(1, "start -0: off=watchdog-of-the-power-chip type=warm on=1234\n");
+    // Read from this tablet on 2026-12-25 after the power key was held; the stock kernel's driver shows the same events.
+    const char *hex = "016201000cc00006094000060a00000604000005030078050501df050171c205010087010d0000010501df010f000101080000030e000004060084040700010"
+        "70f70b207080001030e00000406008404070001070f70b207080002030e0000040600840407000705030078050501df050171c20501008705010085010d0000010501df010f"
+        "70b201080000030e0000";
+    open(1, 0);
+    for (unsigned i = 0, value; sscanf(hex + 2 * i, "%2x", &value) == 1; ++i) reinterpret_cast<uint8_t *>(&log_)[i] = static_cast<uint8_t>(value);
+    expect(6, "start -0: off=processor type=hard on=charger on=power-key on=restart\nstart -1: off=processor type=warm\nstart -2: off=processor type=warm\n"
+        "start -3 (incomplete): full-reset=c000(power-was-gone) fault0=restart-pon on=charger on=power-key\n");
     open(1, 0); expect(3, "unreadable count=01 end=00:00\n");
     log_.end = kPadPowerLogFirst; expect(3, "no complete start in the log\n");
     log_.blocks = 0xff; expect(3, "unreadable count=ff end=00:4b\n");

@@ -38,3 +38,4 @@ opd2404-repair-roleaccount-staging.patch
 upstream-native-rodata-segment.patch
 opd2404-pmap-batch-wimg-flush.patch
 opd2404-exec-firmlink-path.patch
+opd2404-deny-exec-seputil.patch

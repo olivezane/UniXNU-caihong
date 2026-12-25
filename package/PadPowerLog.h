@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The power chip (PMK8550) keeps its own log of every start and stop: records of four bytes in a ring over two memory blocks, 0x7400 and
 // 0x7500 (/soc/pmic-pon-log in this tablet's device tree). Only read, never written. Test: tests/pad_power_log.cpp.
+// A restart forced with the power key cuts the power of the chip too: its log then begins anew with "power-was-gone" (seen on this tablet).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -103,7 +104,8 @@ static inline unsigned padPowerLogText(const PadPowerLog &log, unsigned starts, 
                 if ((name = padPowerOnName(r.data))) PAD_POWER_ADD(" on=%s", name); else PAD_POWER_ADD(" on=%04x", r.data);
                 break;
             case 0x0a: if (r.data & 0xff) PAD_POWER_ADD(" fault3=%02x", r.data & 0xff); break;
-            case 0x0c: if (r.data) PAD_POWER_ADD(" full-reset=%04x%s", r.data, r.data & 0x80 ? "(keys-held)" : r.data & 0x20 ? "(watchdog)" : ""); break;
+            case 0x0c: if (r.data) PAD_POWER_ADD(" full-reset=%04x%s", r.data, 
+                r.data & 0x80 ? "(keys-held)" : r.data & 0x20 ? "(watchdog)" : r.data & 0xc000 ? "(power-was-gone)" : ""); break;
             case 0x20: if (r.data) PAD_POWER_ADD(" regulator-fault"); break;
             default:
                 if ((r.event == 0x09 || (r.event >= 0x10 && r.event <= 0x1c)) && r.data) {

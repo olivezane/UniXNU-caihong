@@ -65,6 +65,8 @@ if ! grep -q nm_v2_gl_clip_depth $WORK/native-metal/objc/NativeAdrenoMetalV2/Nat
 fi
 [ -f $METAL/plugin-build.json ] || python3 scripts/build_pad_native_metal_r3.py --source .cache/pad-metal-linux/native-metal
 python3 scripts/build_pad_coverd.py
+# Takes the place of mobileactivationd, cryptexd and seputil, which the kernel does not start (deny-exec): launchd then stops trying.
+python3 scripts/build_pad_absentd.py
 python3 scripts/build_base_addon.py
 # The boot shim plus the Wi-Fi firmware, the network service and the CoreAudio plug-in for the speakers.
 python3 scripts/build_pad_audio_hal.py
@@ -102,6 +104,7 @@ os.link(record["boot"], parent / "boot.fat")
 (parent / "payload-build.json").write_text(json.dumps(record, indent=2) + "\n")
 EOF
 python3 scripts/stage_pad_dualmode.py --parent $PWD/out/first-boot/stage-parent --coverd $PWD/out/power-caihong/coverd \
+    --absentd $PWD/out/power-caihong/absentd \
     --gpu-bundle $PWD/$METAL --output $PWD/$STAGED
 case "${1:-}" in
     "") python3 scripts/build_userdata_image.py --boot $STAGED/boot.fat ;;
