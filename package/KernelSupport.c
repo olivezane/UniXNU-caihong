@@ -15,6 +15,7 @@
 #if defined(XNU_PAD_DIRECT_UFS) && XNU_PAD_DIRECT_UFS
 #include <IOKit/IOPlatformExpert.h>
 #include <kern/kalloc.h>
+#include <sys/kauth.h>
 #include <sys/proc_internal.h>
 #include <sys/proc_private.h>
 #include <sys/sysctl.h>
@@ -118,6 +119,9 @@ extern unsigned opd2404_wifi_log_count(void) __attribute__((weak_import));
 extern unsigned opd2404_wifi_log_line(unsigned, char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_watchdog_report(char *, size_t) __attribute__((weak_import));
 extern const char *opd2404_last_reset_text(void) __attribute__((weak_import));
+extern int opd2404_fastboot_get(void) __attribute__((weak_import));
+extern int opd2404_fastboot_set(int) __attribute__((weak_import));
+extern void opd2404_fastboot_mark(void) __attribute__((weak_import));
 extern int opd2404_watchdog_arm_sec(int) __attribute__((weak_import));
 extern int opd2404_watchdog_trigger_test(int) __attribute__((weak_import));
 extern void opd2404_pmic_wdt_disable(void) __attribute__((weak_import));
@@ -655,6 +659,21 @@ pad_last_reset SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_last_reset, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, pad_last_reset, "A", "OPD2404 why the tablet started again: log of the power chip and last panic");
+
+// An administrator's programs may set it, not only root: it changes nothing but where the next restart ends, and only for ten minutes.
+static int
+pad_restart_to_fastboot SYSCTL_HANDLER_ARGS
+{
+    if (!opd2404_fastboot_get || !opd2404_fastboot_set) return ENODEV;
+    int on = opd2404_fastboot_get(), admin = 0;
+    int error = sysctl_handle_int(oidp, &on, 0, req);
+    if (error || !req->newptr) return error;
+    if (proc_suser(current_proc()) != 0 &&
+        (kauth_cred_ismember_gid(kauth_cred_get(), 80, &admin) != 0 || !admin)) return EPERM;
+    return opd2404_fastboot_set(on != 0) == 0 ? 0 : ENODEV;
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_restart_to_fastboot, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    NULL, 0, pad_restart_to_fastboot, "I", "OPD2404 1: a restart in the next ten minutes ends in fastboot (administrators; below 0: not available)");
 
 static int
 pad_watchdog_arm_sec SYSCTL_HANDLER_ARGS
@@ -1747,6 +1766,10 @@ pad_halt_restart(unsigned int type)
         }
         return (int32_t)pad_psci_system_off();
     case kPERestartCPU:
+        if (opd2404_fastboot_mark) {
+            opd2404_fastboot_mark();
+        }
+        OS_FALLTHROUGH;
     case kPEPanicRestartCPU:
     case kPEPanicRestartCPUNoCallouts:
         if (opd2404_pmic_wdt_arm_emergency) {

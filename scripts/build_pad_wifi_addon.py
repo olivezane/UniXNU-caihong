@@ -92,6 +92,7 @@ def main():
     parser.add_argument("--ssh-key", type=Path, help="Public key of the computer that may log in over SSH from the local network")
     parser.add_argument("--audio-hal", type=Path, help="Output of build_pad_audio_hal.py; adds the CoreAudio plug-in")
     parser.add_argument("--video-service", type=Path, help="Output of build_pad_video_service.py; hardware decoding for sandboxed programs")
+    parser.add_argument("--fastboot-app", type=Path, help="Output of build_pad_fastboot_app.py; restarts the tablet into fastboot")
     parser.add_argument("--output", type=Path, default=ROOT / "out/wifi-wcn7850/runtime")
     args = parser.parse_args()
     if not (args.stock or args.firmware):
@@ -129,7 +130,7 @@ def main():
         entries.append((target, 0o644, body))
         assets["video"] = {"sha256": bound["sha256"], "bytes": len(body)}
     plugins, plugin_hashes = [], []
-    for folder in filter(None, (args.audio_hal, args.video_service)):
+    for folder in filter(None, (args.audio_hal, args.video_service, args.fastboot_app)):
         report = json.loads((folder / "report.json").read_text())
         for name, checksum in report["files"].items():
             body = (folder / name).read_bytes()

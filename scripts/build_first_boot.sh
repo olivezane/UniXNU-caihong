@@ -78,8 +78,11 @@ python3 scripts/build_base_addon.py
 python3 scripts/build_pad_audio_hal.py
 # Hardware video decoding for programs in a sandbox (Firefox, Chromium, apps from the App Store).
 python3 scripts/build_pad_video_service.py
+# Fastboot.app: one tap restarts the tablet into fastboot.
+python3 scripts/build_pad_fastboot_app.py
 python3 scripts/build_pad_wifi_addon.py --firmware ../inputs/firmware/wifi --metal out/first-boot/base-addon/runtime.json --stock-amss \
     --ssh-key .cache/ssh/tablet.pub --audio-hal out/power-caihong/audio-hal --video-service out/power-caihong/video-service \
+    --fastboot-app out/power-caihong/fastboot-app \
     --video-firmware ../inputs/firmware/video/vpu33_4v.mbn --output out/first-boot/wireless
 # Without --stay-in-macos nothing feeds the firmware's 32 second watchdog and every boot ends in a reset.
 # UFS multi-queue, inline encryption and 9 V charging run with his defaults (on), as the owner asked on 2026-12-24. deep-sleep=0: system

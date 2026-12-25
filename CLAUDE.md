@@ -109,6 +109,8 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
   last starts (only read; in words and as raw bytes) and the panic text of the last session. The panic record is marked as read (`PADBTPAN` becomes `PADBTPA0`) and
   stays readable with `pad_reader.py`. A restart forced with the power key empties the chip's log: it then begins with `power-was-gone`.
 - `package/startup/` (root, once at every start; test `tests/startup.sh`): adds that value to `/private/var/log/unixnu-last-reset.log`.
+- `package/fastboot-app/` (Fastboot.app), `PadFastboot.inc`: one tap restarts the tablet into fastboot. The app counts down 5 s, sets `hw.opd2404_restart_to_fastboot`
+  (administrators, holds ten minutes) and asks macOS for an ordinary restart; the kernel writes the mark in its last step. `startup.sh` installs each version once.
 - `package/remote-login/`, `scripts/tablet_ssh.sh`: SSH with the key `.cache/ssh/tablet` only (never commit it). Works when the tablet and
   the computer reach each other on the network.
 - `PadTouchGpio.inc`: accepts this tablet's touch firmware (0x1d, his is 0x1e). `evidence/opd2404-touch-transport.json` names the file.

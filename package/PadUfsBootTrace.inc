@@ -2350,11 +2350,13 @@ static void padRefreshBootWatchdog(void *, wait_result_t)
 }
 
 #include "PadLastReset.inc"
+#include "PadFastboot.inc"
 
 static void padWriteBootTrace(void *context, wait_result_t result)
 {
     (void)result;
     padReadLastReset();
+    padPrepareFastboot();
     auto *sample = static_cast<PadBootTraceSample *>(context);
     const unsigned window = PadGunyahWatchdog::diagnosticWindowSeconds();
     const bool stayInMacos = PadGunyahWatchdog::desktopKeepaliveRequested();

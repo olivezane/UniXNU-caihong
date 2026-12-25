@@ -1,5 +1,5 @@
 #!/bin/sh
-# Once at every start, as root: notes why the tablet started again.
+# Once at every start, as root: puts Fastboot.app into /Applications and notes why the tablet started again.
 PATH=${STARTUP_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}; export PATH
 root=${STARTUP_ROOT:-}
 applied=$root/private/var/db/org.unixnu.disabled-services
@@ -10,6 +10,19 @@ date
 if [ -f "$applied" ]; then
     for name in com.apple.prngseedd com.apple.mobileactivationd com.apple.security.cryptexd; do launchctl enable "system/$name"; done
     rm -f "$applied" "$applied.new"
+fi
+
+# Once for each version of the app, so that it stays away when the owner throws it into the bin.
+app="$root/Library/Application Support/UniXNU/Fastboot/Fastboot.app"
+have=$root/private/var/db/org.unixnu.fastboot-app
+version=$(cat "$app/Contents/MacOS/Fastboot" "$app/Contents/Info.plist" "$app/Contents/Resources/Fastboot.icns" 2>/dev/null | cksum)
+if [ -f "$app/Contents/MacOS/Fastboot" ] && [ "$version" != "$(cat "$have" 2>/dev/null)" ]; then
+    target=$root/Applications/Fastboot.app
+    rm -rf "$target.new"
+    if cp -R "$app" "$target.new" && rm -rf "$target" && mv "$target.new" "$target"; then
+        printf '%s\n' "$version" > "$have"
+        echo "Fastboot.app installed"
+    fi
 fi
 
 # The kernel reads the reason a few seconds after the storage is there, long before this runs.

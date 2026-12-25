@@ -8,6 +8,19 @@
 `out/known-good/20261225-2039-sandbox-video/`（沙盒应用的硬件视频解码），用户同意后刷入启动区，见下面“沙盒应用的硬件视频解码”。上一个版本是 `20261225-2011-startup4`。
 `fastboot boot boot.img` 这条命令不返回，被超时终止，但平板正常启动。
 
+## 点一下进 fastboot 的应用（2026-12-25 晚，**还没在平板上启动过**）
+
+用户：手动进 fastboot 太麻烦，要一个点一下就能进的应用。镜像 `out/candidates/20261225-2152-hdr-fastboot/`（也含下面两处视频修复，代替 `20261225-2143-hdr-movies`）。
+
+- **标记**：和 Linux 的 `reboot bootloader` 一样，PMK8550 的 SDAM `0x7100` + `0x48`，位 1 到 7 写 2。`pad_reader.py fastboot` 一直用它，这台平板的引导程序认。
+- **内核**：`package/PadFastboot.inc`，开关 `hw.opd2404_restart_to_fastboot`。写 1 后 10 分钟内的正常重启，由 `pad_halt_restart` 的最后一步写标记；重启取消了就什么也不留。
+  崩溃和长按电源键不写。管理员账户就能设，不用 root（应用不能要密码）。读出负数表示不可用，数字是失败的步骤；启动日志里有 `OPD2404 fastboot: ready, channel …`。
+- **应用**：`package/fastboot-app/Fastboot.c`，倒计时 5 秒，可以取消，然后请 `loginwindow` 正常重启，有没保存的文件时应用会问。第一次用系统会问是否允许控制 `loginwindow`。
+  应用重新编译、内容变了以后会再问一次。`Fastboot --check` 只查开关和权限，不重启。
+- **安装**：`startup.sh` 每个版本往 `/Applications` 放一次；用户删掉后不会再放回去。测试 `bash tests/startup.sh`。
+- 没有 AppKit：电脑上的链接环境里没有它，对话框用 `CFUserNotification`。
+- 平时在苹果菜单里选重启仍会进 recovery，这一点没有改。
+
 ## 4K（HDR）视频黑屏、重播时解码器占内存（2026-12-25 晚，**镜像还没在平板上启动过**）
 
 用户：Firefox 放 4K 视频黑屏。日志、测试输出在 `out/logs/4k-20261225/`。镜像 `out/candidates/20261225-2143-hdr-movies/`。

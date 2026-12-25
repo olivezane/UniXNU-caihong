@@ -105,6 +105,7 @@ def main():
              "OPD2404Audio": list((ROOT / "out/power-caihong/audio-hal").rglob("Contents/MacOS/OPD2404Audio")),
              "startup.sh": [ROOT / "package/startup/startup.sh"],
              "PadVideoService": [ROOT / "out/power-caihong/video-service/video/PadVideoService.bundle/Contents/MacOS/PadVideoService"],
+             "Fastboot": [ROOT / "out/power-caihong/fastboot-app/Library/Application Support/UniXNU/Fastboot/Fastboot.app/Contents/MacOS/Fastboot"],
              "unixnu-absentd": [ROOT / "out/power-caihong/absentd/bin/unixnu-absentd"],
              "org.unixnu.startup.plist": [ROOT / "package/startup/org.unixnu.startup.plist"],
              "power-guard.sh": [ROOT / "package/power-guard/power-guard.sh"]}

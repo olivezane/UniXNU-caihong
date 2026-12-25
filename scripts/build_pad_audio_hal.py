@@ -18,11 +18,11 @@ BUNDLE_REL = "Library/Audio/Plug-Ins/HAL/OPD2404Audio.driver"
 BUNDLE_ID = "org.unixnu.opd2404.audio"
 
 
-def verify_and_cdhash(binary: Path, expected_ident: str) -> dict:
+def verify_and_cdhash(binary: Path, expected_ident: str, wanted=8) -> dict:
     data = binary.read_bytes()
     magic, cpu, sub, kind, count = struct.unpack_from("<5I", data)
     # kind 8 = MH_BUNDLE
-    if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, 8) or sub not in (0x80000002, 0x81000002):
+    if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, wanted) or sub not in (0x80000002, 0x81000002):
         raise ValueError(f"Unexpected arm64e bundle header: {(hex(magic), hex(cpu), hex(sub), kind)}")
     at = 32
     for _ in range(count):

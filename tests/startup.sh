@@ -20,5 +20,12 @@ LATE=1000; run
 check "goes on without an answer" "the kernel does not say" "$(tail -1 "$record")"
 LATE=0; yes line | head -2000 > "$record"; run
 check "the record stays small" "403" "$(wc -l < "$record")"
+app="$T/Library/Application Support/UniXNU/Fastboot/Fastboot.app/Contents"
+mkdir -p "$T/Applications" "$app/MacOS" "$app/Resources"; echo one > "$app/MacOS/Fastboot"; echo p > "$app/Info.plist"; echo i > "$app/Resources/Fastboot.icns"; run
+check "installs the app" "one" "$(cat "$T/Applications/Fastboot.app/Contents/MacOS/Fastboot")"
+rm -rf "$T/Applications/Fastboot.app"; run
+check "stays away when it was deleted" "" "$(ls "$T/Applications")"
+echo two > "$app/MacOS/Fastboot"; run; echo three > "$app/MacOS/Fastboot"; run
+check "a new version replaces the old one" "three Fastboot.app" "$(cat "$T/Applications/Fastboot.app/Contents/MacOS/Fastboot") $(ls "$T/Applications")"
 [ ! -e "$T/failed" ] || exit 1
 echo "all right"
