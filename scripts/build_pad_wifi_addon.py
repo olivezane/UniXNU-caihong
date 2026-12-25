@@ -73,7 +73,12 @@ def station_service(out, owner_trust, extra_hashes=()):
                ("Library/Application Support/UniXNU/PowerGuard/power-guard.sh", 0o644,
                 (ROOT / "package/power-guard/power-guard.sh").read_bytes()),
                ("Library/LaunchDaemons/org.unixnu.power-guard.plist", 0o644,
-                (ROOT / "package/power-guard/org.unixnu.power-guard.plist").read_bytes())]
+                (ROOT / "package/power-guard/org.unixnu.power-guard.plist").read_bytes()),
+               # Keeps services off that cannot run here, and notes why the tablet started again.
+               *((f"Library/Application Support/UniXNU/Startup/{name}", 0o644, (ROOT / "package/startup" / name).read_bytes())
+                 for name in ("startup.sh", "disabled-services")),
+               ("Library/LaunchDaemons/org.unixnu.startup.plist", 0o644,
+                (ROOT / "package/startup/org.unixnu.startup.plist").read_bytes())]
     return entries, signature, {"path": str(trust.relative_to(ROOT)), "sha256": hashlib.sha256(trust.read_bytes()).hexdigest()}
 
 

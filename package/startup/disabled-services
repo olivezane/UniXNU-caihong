@@ -1,0 +1,5 @@
+# Services of macOS that cannot run on this tablet, one name a line. launchd started them again every 10 seconds.
+# A name that is removed here is enabled again at the next start.
+com.apple.prngseedd
+com.apple.mobileactivationd
+com.apple.security.cryptexd

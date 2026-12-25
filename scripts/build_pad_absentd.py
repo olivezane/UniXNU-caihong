@@ -31,11 +31,20 @@ def main() -> None:
         LD_LIBRARY_PATH=f"{llvm}/lib/x86_64-linux-gnu:{llvm}/lib/llvm-24/lib",
     )
 
-    # Two steps, as in build_pad_coverd.py: the link view of the SDK has no headers.
-    obj = OUT / "absentd.o"
-    target = [str(bindir / "clang"), "-target", "arm64e-apple-macos27.0", "-isysroot", str(sdk)]
-    subprocess.run([*target, "-O2", "-Wall", "-Wextra", "-Werror", "-fblocks", "-c", str(SRC), "-o", str(obj)], env=env, check=True)
-    subprocess.run([*target, "-framework", "CoreFoundation", str(obj), "-o", str(binary)], env=env, check=True)
+    subprocess.run(
+        [
+            str(bindir / "clang"),
+            "-target", "arm64e-apple-macos27.0",
+            "-isysroot", str(sdk),
+            "-O2", "-Wall", "-Wextra", "-Werror",
+            "-fblocks",
+            "-framework", "CoreFoundation",
+            "-o", str(binary),
+            str(SRC),
+        ],
+        env=env,
+        check=True,
+    )
     subprocess.run([str(llvm / "lib/llvm-24/bin/llvm-strip"), "-x", str(binary)], env=env, check=True)
     subprocess.run(
         [str(bindir / "ldid-metal"), "-S", "-Hsha256", "-Iorg.unixnu.absentd", str(binary)],

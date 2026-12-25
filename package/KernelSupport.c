@@ -117,6 +117,7 @@ extern unsigned opd2404_wifi_sysctl_report(char *, size_t) __attribute__((weak_i
 extern unsigned opd2404_wifi_log_count(void) __attribute__((weak_import));
 extern unsigned opd2404_wifi_log_line(unsigned, char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_watchdog_report(char *, size_t) __attribute__((weak_import));
+extern const char *opd2404_last_reset_text(void) __attribute__((weak_import));
 extern int opd2404_watchdog_arm_sec(int) __attribute__((weak_import));
 extern int opd2404_watchdog_trigger_test(int) __attribute__((weak_import));
 extern void opd2404_pmic_wdt_disable(void) __attribute__((weak_import));
@@ -644,6 +645,16 @@ pad_watchdog_status SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_watchdog_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, pad_watchdog_status, "A", "OPD2404 hardware watchdog and hang-detector status");
+
+static int
+pad_last_reset SYSCTL_HANDLER_ARGS
+{
+    const char *text = opd2404_last_reset_text ? opd2404_last_reset_text() : "not in this kernel\n";
+    if (!text) text = "pending";
+    return SYSCTL_OUT(req, text, strlen(text) + 1);
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_last_reset, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, pad_last_reset, "A", "OPD2404 why the tablet started again: log of the power chip and last panic");
 
 static int
 pad_watchdog_arm_sec SYSCTL_HANDLER_ARGS

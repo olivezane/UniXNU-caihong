@@ -8,6 +8,23 @@
 用户同意后把 `20261225-1359-absentd` 的 `userdata-boot.img` 刷入启动区（只写前 1 GiB），从内部存储启动。占位程序和显卡驱动的校验值与镜像一致，数据区还在（19 GB），存储错误 0，显卡复位 0。
 存档 `out/known-good/20261225-1359-absentd/`。上一个版本是 `20261225-1246-wifi-login`。
 
+## 禁用反复重启的服务、记录重启原因（2026-12-25，镜像 `out/candidates/20261225-1940-startup/`，还没在平板上运行）
+
+**服务**：`package/startup/startup.sh` 每次开机用 `launchctl disable` 禁用 `prngseedd`、`mobileactivationd`、`cryptexd`。设置存在数据区，换回别的镜像也有效；从 `disabled-services` 删掉名字，下次开机会重新启用。
+- 首次启动时，正在两次重试之间的服务用 `bootout` 立即移除；系统可能拒绝，那就从下一次开机起生效。要看完整效果，得开机两次。
+- 不再需要占位程序 `unixnu-absentd`：两个脚本 `build_pad_absentd.py`、`stage_pad_dualmode.py` 恢复成 breezeczz 的原样，镜像里没有它了。
+- `watchdogd` 等在对方名单里但我们这里没有出问题的，不动。
+
+**重启原因**：`hw.opd2404_last_reset`，每次开机追加到 `/private/var/log/unixnu-last-reset.log`。
+- 电源芯片 PMK8550 自己记录每次开关机：这台平板的设备树有 `/soc/pmic-pon-log`，指向 `sdam@7400`、`sdam@7500`。每条 4 字节（状态、事件、2 字节数据），两块存储连成一个环，最多 58 条，应该能容下最近几次开机。格式的事实来自一加公开的 `pmic-pon-log.c`（GPL，只看格式，代码是自己写的）。
+  - `off=power-key-held`：长按电源键；`watchdog-of-the-power-chip`：系统卡死，没有喂狗；`command-to-the-power-chip`：内核的紧急重启；`fault...`：供电或过热。
+  - `off=processor`（PS_HOLD）分不清正常重启和处理器自己的看门狗，要和崩溃记录、系统日志一起看。
+- 崩溃原文从启动区第 255 格读出，读过后把标记 `PADBTPAN` 改成 `PADBTPA0`，所以只报告一次，`pad_reader.py` 仍能读。
+- 只读电源芯片，不写。
+- **第一次启动时先看这个值**：环里可能还有 14:36 和更早几次重启，第 255 格里如果有 14:36 的崩溃也会在这里出现。所以这次不用先跑 `pad_reader.py`，但仍要在刷入之前看。
+
+电脑上的测试：`tests/pad_power_log.cpp`、`tests/startup.sh`、`check_first_boot.py` 全部通过。
+
 ## 可以参考的两个项目（2026-12-25，只在线读过，没有下载源码，也没有改我们的代码）
 
 **[tiann/iDroid](https://github.com/tiann/iDroid)**（GPL-3.0）：安卓应用，用自己写的程序代替苹果内核，不直接驱动硬件，所以驱动、充电、待机都用不上。只参考思路，代码不要抄进本仓库（许可证不同）。

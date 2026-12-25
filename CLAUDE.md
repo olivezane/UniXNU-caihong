@@ -97,9 +97,13 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
 - Panel colour data (`PadDpuColor.inc` needs it) comes from this tablet's `vendor.img`: `../inputs/firmware/display/`. Never commit it.
 - Never wait with interrupts off: this kernel panics after 500 us of it (the old port had that check switched off on its command line).
 - `build_first_boot.sh` ends with his `stage_pad_dualmode.py` (keyboard cover service, NVRAM size, the policy of a Mac for programs).
-- `unixnu-absentd` (UniXNU's own, built by his `build_pad_absentd.py`, added with `stage_pad_dualmode.py --absentd`): takes the place of `mobileactivationd` and
-  `cryptexd`, which UniXNU's kernel refuses to start (`deny-exec`). Without it launchd tries again every 10 s. On the tablet AMFI kills it at once (launch constraint) and launchd then
-  removes both services, which has the same effect: no retries, clients are refused at once. Its two crash reports per start are normal.
+- `package/startup/` (root, once at every start; test `tests/startup.sh`), log `/private/var/log/unixnu-startup.log`:
+  - switches the services in `disabled-services` off with `launchctl disable`: `prngseedd`, and `mobileactivationd` and `cryptexd`, which UniXNU's kernel refuses to
+    start (`deny-exec`). launchd tried them again every 10 s. The setting is kept on the data volume, also under other images; a name removed from the
+    list is enabled again. It replaces `unixnu-absentd`, which AMFI killed at every start. Do not add `watchdogd`: ending it panics.
+  - adds `hw.opd2404_last_reset` to `/private/var/log/unixnu-last-reset.log`: why the tablet started again.
+- `PadLastReset.inc`, `PadPowerLog.h` (test `tests/pad_power_log.cpp`): that value. It holds the power chip's own log of the last starts (only read; in words and as
+  raw bytes) and the panic text of the last session. The panic record is marked as read (`PADBTPAN` becomes `PADBTPA0`) and stays readable with `pad_reader.py`.
 - `package/remote-login/`, `scripts/tablet_ssh.sh`: SSH with the key `.cache/ssh/tablet` only (never commit it). Works when the tablet and
   the computer reach each other on the network.
 - `PadTouchGpio.inc`: accepts this tablet's touch firmware (0x1d, his is 0x1e). `evidence/opd2404-touch-transport.json` names the file.
