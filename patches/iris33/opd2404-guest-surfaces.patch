@@ -1,12 +1,16 @@
 --- a/kernel/VtHost.cpp
 +++ b/kernel/VtHost.cpp
-@@ -443,6 +443,9 @@
-     struct { uint32_t id; SurfaceView view; } known[64];
+@@ -440,9 +440,12 @@
+     IOUserClient *surfaces = nullptr;
+     IOUserClient *holder = nullptr;   // the process's own client (an encoder's frames are the app's)
+     IOLock *surfaceLock = nullptr;
+-    struct { uint32_t id; SurfaceView view; } known[64];
++    struct { uint32_t id; SurfaceView view; uint64_t usedAt; } known[64];
      unsigned knownCount = 0;
      unsigned knownNext = 0;
-+    // The client before `surfaces`, for the frames still under way; and when `surfaces` was opened (renewSurfaceClient).
++    // The client before `surfaces`, for the frames still under way; and when it was replaced (renewSurfaceClient).
 +    IOUserClient *oldSurfaces = nullptr;
-+    uint64_t surfacesSince = 0;
++    uint64_t oldSince = 0;
  
      // Encoder properties set via eset/emul before or during streaming.
      uint32_t encBitrate = 0;
@@ -21,7 +25,63 @@
      sendToGuest(s->client, w, message);
  }
  
-@@ -2649,6 +2654,39 @@
+@@ -1433,6 +1438,8 @@
+ }
+ 
+ void closeDevice(Session *s);
++void renewIdleSurfaceClient(Session *s);
++bool av1Session(const Session *s);
+ void forgetStartMessage(Session *s);
+ 
+ // The life log's line for a session's end (dinv, -dec, let go): what was still VideoToolbox's then.
+@@ -1490,10 +1497,14 @@
+             }
+             AbsoluteTime deadline;
+             clock_interval_to_deadline(IdleCloseMs, kMillisecondScale, &deadline);
+-            if (!s->decodeOrder && sessionQuiet(s) && s->pendingFrames && s->captureStreaming && !s->idleDrained) {
++            // Not for AV1: a 4K stream that stopped had no picture left inside the codec, and one that went on after this drain, without a
++            // sync sample, lost 50 pictures.
++            if (!s->decodeOrder && sessionQuiet(s) && s->pendingFrames && s->captureStreaming && !s->idleDrained && !av1Session(s)) {
+                 uint64_t idleFor;
+                 nanoseconds_to_absolutetime(uint64_t(IdleDrainMs) * 1000000, &idleFor);
+-                if (mach_absolute_time() - s->lastInputAt >= idleFor) {
++                // Nor while pictures still come out.
++                const uint64_t lastAt = s->lastOutAt > s->lastInputAt ? s->lastOutAt : s->lastInputAt;
++                if (mach_absolute_time() - lastAt >= idleFor) {
+                     s->idleDrained = s->draining = true;
+                     const unsigned pending = s->pendingFrames, outstanding = s->outstandingCount;
+                     IOLockUnlock(s->lock);
+@@ -1503,11 +1514,15 @@
+                     if (r) { failed(58, r); s->draining = false; }
+                     continue;
+                 }
+-                if (s->lastInputAt + idleFor < deadline) deadline = s->lastInputAt + idleFor;
++                if (lastAt + idleFor < deadline) deadline = lastAt + idleFor;
+             }
+             if (s->finishWanted && s->finishDeadline < deadline) deadline = s->finishDeadline;
+             if (s->evictDrainUntil && s->evictDrainUntil < deadline) deadline = s->evictDrainUntil;
+-            IOLockSleepDeadline(s->lock, &s->events, deadline, THREAD_UNINT);
++            if (IOLockSleepDeadline(s->lock, &s->events, deadline, THREAD_UNINT) == THREAD_TIMED_OUT && sessionQuiet(s)) {
++                IOLockUnlock(s->lock);
++                renewIdleSurfaceClient(s);
++                IOLockLock(s->lock);
++            }
+         }
+         if (idle || (s->evict && !s->stopping && evictNow(s))) {
+             // Let go: what still waits and what is inside the codec handed over (dropped), the device session closed. The next
+@@ -2606,9 +2621,9 @@
+         if (s->surfaces && s->holder) surface = lookupSurface(s->surfaces, surfaces[0], view, s->holder);
+         if (!surface && s->surfaces) surface = lookupSurface(s->surfaces, surfaces[0], view, nullptr);
+         if (surface) {
+-            if (s->knownCount < 64) s->known[s->knownCount++] = {surfaces[0], view};
++            if (s->knownCount < 64) s->known[s->knownCount++] = {surfaces[0], view, 0};
+             else {
+-                s->known[s->knownNext] = {surfaces[0], view};
++                s->known[s->knownNext] = {surfaces[0], view, 0};
+                 s->knownNext = (s->knownNext + 1u) % 64u;
+             }
+         }
+@@ -2649,6 +2664,51 @@
      return nullptr;
  }
  
@@ -30,21 +90,33 @@
 +    OSSafeReleaseNULL(client);
 +}
 +
-+// Our client holds every surface it looked up, and the guest's pool makes new ones all the time (a movie played again, a jump): 4.8 GB after
-+// 36 s of a looping 4K movie. And once `known` had lost one that the client still held, looking it up again was refused (kIOReturnBadArgument)
-+// and the movie stopped. So a surface not seen before (`added`) starts a new client when this one is some seconds old, and the client before
-+// it, with what the pool has given up since, is closed soon after. A pool that stays the same is left alone. surfaceLock is held.
-+void renewSurfaceClient(Session *s, bool added) {
-+    uint64_t age;
-+    nanoseconds_to_absolutetime(2000000000ULL, &age);
++// Our client holds every surface it looked up, also those the guest's pool gave up since: 2.6 GB for ten seconds after a jump in a 4K movie. And
++// once `known` had lost one that the client still held, looking it up again was refused (kIOReturnBadArgument) and the movie stopped. So when
++// some surfaces were not used for a second, or `known` is full, a new client starts, which looks up again what is still in use, and the one
++// before it is closed a second later. A pool that stays the same is left alone. surfaceLock is held.
++constexpr unsigned StaleSurfaces = 8;
++void renewSurfaceClient(Session *s) {
++    uint64_t second;
++    nanoseconds_to_absolutetime(1000000000ULL, &second);
 +    const uint64_t now = mach_absolute_time();
-+    const bool old = now - s->surfacesSince >= age;
-+    if (old) closeSurfaceClient(s->oldSurfaces);
-+    if (!added || !s->surfaces || !((old && s->knownCount >= 8) || s->knownCount >= 64)) return;
-+    closeSurfaceClient(s->oldSurfaces);
++    if (s->oldSurfaces) {
++        if (now - s->oldSince < second && s->knownCount < 64) return;
++        closeSurfaceClient(s->oldSurfaces);
++    }
++    unsigned stale = 0;
++    for (unsigned i = 0; i < s->knownCount; ++i) stale += now - s->known[i].usedAt >= second;
++    if (!s->surfaces || (stale < StaleSurfaces && s->knownCount < 64)) return;
 +    s->oldSurfaces = s->surfaces;
++    s->oldSince = now;
 +    s->surfaces = nullptr;
 +    s->knownCount = s->knownNext = 0;
++}
++
++// The same while the movie is stopped (its worker, once a second): nothing asks for a surface then.
++void renewIdleSurfaceClient(Session *s) {
++    IOLockLock(s->surfaceLock);
++    renewSurfaceClient(s);
++    IOLockUnlock(s->surfaceLock);
 +}
 +
 +// Every surface of the guest looked up so far. The capture slots must have let theirs go before.
@@ -61,7 +133,7 @@
  // The iris media session and everything of the device's the session holds (teardown, or its worker when the session idles).
  void closeDevice(Session *s) {
      if (s->open) {
-@@ -2664,6 +2702,7 @@
+@@ -2664,6 +2724,7 @@
      }
      s->open = s->outputStreaming = s->captureStreaming = s->fast = s->direct = false;
      s->captureCount = 0;
@@ -69,7 +141,7 @@
  }
  
  void teardown(Session *s) {
-@@ -2700,14 +2739,6 @@
+@@ -2700,14 +2761,6 @@
      s->skipLogged = false;
      s->frameHead = s->frameTail = 0;
      s->finishWanted = s->draining = false;
@@ -84,14 +156,16 @@
  }
  
  // dsup/esup: the properties the codec has, by name, each {PropertyType, ReadWriteStatus} (as macOS's host lists its
-@@ -3528,14 +3559,21 @@
+@@ -3526,21 +3579,28 @@
+         bool surface = false;
+         if (h.type == cc("Dbuf") && !error && surfaceCount && param(m, n, cc(",uui"), uuid) && uuid.size >= 16) {
              IOLockLock(s->surfaceLock);
++            renewSurfaceClient(s);   // before the look: the picture then belongs to the client that stays
              for (unsigned i = 0; i < s->knownCount && !surface; ++i)
-                 if (s->known[i].id == surfaces[0]) { view = s->known[i].view; surface = true; }
-+            renewSurfaceClient(s, !surface);
+-                if (s->known[i].id == surfaces[0]) { view = s->known[i].view; surface = true; }
++                if (s->known[i].id == surfaces[0]) { view = s->known[i].view; s->known[i].usedAt = mach_absolute_time(); surface = true; }
              if (!surface) {
--                if (!s->surfaces) s->surfaces = openSurfaceClient(c->task);
-+                if (!s->surfaces) { s->surfaces = openSurfaceClient(c->task); s->surfacesSince = mach_absolute_time(); }
+                 if (!s->surfaces) s->surfaces = openSurfaceClient(c->task);
                  surface = s->surfaces && !s->holder && lookupSurface(s->surfaces, surfaces[0], view);
                  // A pool another process made (WebKit's: the task may not look it up by ID, kIOReturnNotPermitted): through the
                  // process's own client, as an efrm's frame.
@@ -106,7 +180,14 @@
 +                    }
                  }
                  if (surface) {
-                     if (s->knownCount < 64) s->known[s->knownCount++] = {surfaces[0], view};
+-                    if (s->knownCount < 64) s->known[s->knownCount++] = {surfaces[0], view};
++                    if (s->knownCount < 64) s->known[s->knownCount++] = {surfaces[0], view, mach_absolute_time()};
+                     else {
+-                        s->known[s->knownNext] = {surfaces[0], view};
++                        s->known[s->knownNext] = {surfaces[0], view, mach_absolute_time()};
+                         s->knownNext = (s->knownNext + 1u) % 64u;
+                     }
+                 }
 --- a/kernel/VtWire.h
 +++ b/kernel/VtWire.h
 @@ -420,7 +420,7 @@
