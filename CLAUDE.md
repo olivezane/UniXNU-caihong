@@ -187,8 +187,8 @@ there, not here**; this file keeps only rules, differences and current conclusio
   - `PadSleep.cpp`: the cover's interrupt target is at bit 8 on this chip, and the power key's interrupt (INTID 513) has to be turned on; both
     from the old port, where they woke this tablet. The power key did so here too (22:18, sleep of 181 s); the cover too (23:44).
 - **Open: a sudden restart** on 2026-12-24 (07:53:29 on the tablet's clock), in the moment `ioreg -l -w0` ran over SSH. The panic text was gone two starts later. Do not run the full
-  `ioreg -l`; `ioreg -r -c CLASS -d1` is fine. A second one on 2026-12-25 at 14:36:29 without `ioreg` running
-  (`HANDOFF.md`). The kernel's crash slot (block 255 of the record) survives a start but not a flash of the boot area: read the record before you flash.
+  `ioreg -l`; `ioreg -r -c CLASS -d1` is fine. The restart on 2026-12-25 at 14:36:29 was probably the owner
+  entering fastboot (`HANDOFF.md`). The kernel's crash slot (block 255 of the record) survives a start but not a flash of the boot area: read the record before you flash.
 - Touch answers about 4 s after the screen is turned on: the controller needs its firmware again. One of the two loads is useless, see `HANDOFF.md`.
 - On the tablet call `/usr/bin/log`, not `log`: zsh has a builtin of that name.
 - **Not a fault of the tablet:** some web page elements do not load because the network blocks their hosts.
