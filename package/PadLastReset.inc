@@ -7,8 +7,20 @@
 static char padLastResetText[3584];
 static uint32_t padLastResetReady;
 
-// 0 or the step that failed.
-static int padReadPowerLog(PadPowerLog &log)
+// One byte through the read channel of an APID: 0, or the status of the bus (2 failed, 4 denied, 8 dropped, 0x100 no answer within 5 ms).
+static uint32_t padPowerLogRead(volatile uint32_t *ch, unsigned reg, uint8_t &value)
+{
+    ch[0] = (1u << 27) | (reg << 4);
+    __asm__ volatile("dsb sy" ::: "memory");
+    const bool ok = padPmicSpmiWait(ch);
+    const uint32_t status = ch[2];
+    if (!ok) return status & 1u ? status & 0xeu : 0x100u;
+    value = static_cast<uint8_t>(ch[6]);
+    return 0;
+}
+
+// 0 or the step that failed; "why" then names every channel that was tried as APID/owner:status.
+static int padReadPowerLog(PadPowerLog &log, char *why, size_t cap)
 {
     auto coreMap = padMapA750Mmio(0x0c400000ULL, 0x3000u);
     auto cnfgMap = padMapA750Mmio(0x0c42d000ULL, 0x4000u);
@@ -17,29 +29,31 @@ static int padReadPowerLog(PadPowerLog &log)
     const auto *cnfg = reinterpret_cast<const volatile uint32_t *>(cnfgMap->getVirtualAddress());
     const uint32_t version = core[0], count = core[1] & 0x7ffu;
     if (version < 0x70000000u || version >= 0x80000000u || !count || count > 1024u) return 2;
-    int apid[kPadPowerLogBlocks] = {-1, -1};
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t map = core[(0x2000u + 4u * i) / 4u], block = ((map >> 8) & 0xfffu) - 0x074u;
-        if (!map || block >= kPadPowerLogBlocks) continue;
-        if (apid[block] < 0 || (cnfg[i] & 7u) == 0) apid[block] = static_cast<int>(i);
-    }
-    if (apid[0] < 0) return 3;
     auto observer = padMapA750Mmio(0x0c440000ULL, (0x20u * count + 0xfffu) & ~0xfffu, true);
-    if (!observer) return 4;
+    if (!observer) return 3;
     auto *channels = reinterpret_cast<volatile uint32_t *>(observer->getVirtualAddress());
-    const auto read = [&](unsigned block, unsigned reg, uint8_t &value) {
-        volatile uint32_t *ch = channels + 0x20u / 4u * static_cast<unsigned>(apid[block]);
-        ch[0] = (1u << 27) | (reg << 4);        // read one byte, as padPmicSpmiRead8Raw
-        __asm__ volatile("dsb sy" ::: "memory");
-        if (!padPmicSpmiWait(ch)) return false;
-        value = static_cast<uint8_t>(ch[6]);
-        return true;
-    };
-    if (!read(0, kPadPowerLogCount, log.blocks) || !read(0, kPadPowerLogEnd, log.end) || !read(0, kPadPowerLogEndBlock, log.endBlock)) return 5;
+    volatile uint32_t *channel[kPadPowerLogBlocks] = {};
+    size_t used = 0;
+    // A block can have a channel for each processor. Ours (owner 0) first, then the others: reading does not need the ownership.
+    for (unsigned pass = 0; pass < 2; ++pass)
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t map = core[(0x2000u + 4u * i) / 4u], block = ((map >> 8) & 0xfffu) - 0x074u, owner = cnfg[i] & 7u;
+            if (!map || block >= kPadPowerLogBlocks || channel[block] || (owner == 0) != (pass == 0)) continue;
+            volatile uint32_t *ch = channels + 8u * i;
+            uint8_t value = 0;
+            uint32_t status = 0;
+            for (unsigned again = 0; again < 3; ++again)
+                if (!(status = padPowerLogRead(ch, kPadPowerLogCount, value))) break;
+            if (!status) channel[block] = ch;
+            if (used < cap) used += snprintf(why + used, cap - used, " %u=%u/%u:%x", block, i, owner, status);
+        }
+    if (!channel[0]) return 4;
+    if (padPowerLogRead(channel[0], kPadPowerLogCount, log.blocks) || padPowerLogRead(channel[0], kPadPowerLogEnd, log.end) ||
+        padPowerLogRead(channel[0], kPadPowerLogEndBlock, log.endBlock)) return 5;
     if (!padPowerLogValid(log)) return 0;       // the text says what was read
-    if (log.blocks && apid[1] < 0) return 6;
+    if (log.blocks && !channel[1]) return 6;
     for (unsigned i = 0; i < (log.blocks + 1u) * kPadPowerLogBytes; ++i)
-        if (!read(i / kPadPowerLogBytes, kPadPowerLogFirst + i % kPadPowerLogBytes, log.ring[i])) return 7;
+        if (padPowerLogRead(channel[i / kPadPowerLogBytes], kPadPowerLogFirst + i % kPadPowerLogBytes, log.ring[i])) return 7;
     return 0;
 }
 
@@ -48,8 +62,9 @@ static void padReadLastReset(void)
     auto &text = padLastResetText;
     size_t used = 0;
     static PadPowerLog log;
-    if (const int step = padReadPowerLog(log)) {
-        used += snprintf(text, sizeof(text), "power chip: no log, step %d\n", step);
+    char why[160] = "";
+    if (const int step = padReadPowerLog(log, why, sizeof(why))) {
+        used += snprintf(text, sizeof(text), "power chip: no log, step %d,%s\n", step, why);
     } else {
         padPowerLogText(log, 6, text, 1024);
         used = strnlen(text, sizeof(text));

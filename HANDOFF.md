@@ -8,7 +8,7 @@
 用户同意后把 `20261225-1359-absentd` 的 `userdata-boot.img` 刷入启动区（只写前 1 GiB），从内部存储启动。占位程序和显卡驱动的校验值与镜像一致，数据区还在（19 GB），存储错误 0，显卡复位 0。
 存档 `out/known-good/20261225-1359-absentd/`。上一个版本是 `20261225-1246-wifi-login`。
 
-## 禁用反复重启的服务、记录重启原因（2026-12-25，镜像 `out/candidates/20261225-1940-startup/`，还没在平板上运行）
+## 禁用反复重启的服务、记录重启原因（2026-12-25，镜像 `out/candidates/20261225-1940-startup/`）
 
 **服务**：`package/startup/startup.sh` 每次开机用 `launchctl disable` 禁用 `prngseedd`、`mobileactivationd`、`cryptexd`。设置存在数据区，换回别的镜像也有效；从 `disabled-services` 删掉名字，下次开机会重新启用。
 - 首次启动时，正在两次重试之间的服务用 `bootout` 立即移除；系统可能拒绝，那就从下一次开机起生效。要看完整效果，得开机两次。
@@ -24,6 +24,13 @@
 - **第一次启动时先看这个值**：环里可能还有 14:36 和更早几次重启，第 255 格里如果有 14:36 的崩溃也会在这里出现。所以这次不用先跑 `pad_reader.py`，但仍要在刷入之前看。
 
 电脑上的测试：`tests/pad_power_log.cpp`、`tests/startup.sh`、`check_first_boot.py` 全部通过。
+
+**第一次临时启动（19:43，`20261225-*-startup`，没有刷入）**：
+- `mobileactivationd`、`cryptexd` 当场移除，`status=78` 为 0，新系统没有新的崩溃报告。`prngseedd`（运行的是 `seputil`，要安全隔区）launchd 不让移除，仍每 10 秒一次；三个都已记为 disabled，下次开机生效。
+- 第 255 格没有崩溃记录。它从 14:28 刷入后没有清过，所以 **14:36 的重启没有留下内核崩溃记录**，和用户按键进 fastboot 相符。
+- 电源芯片读取失败：`no log, step 5`，即 `0x7445` 读不出来。同一总线上的看门狗和按键读取正常。原因还不知道，下一个镜像会写出每个通道的状态。
+  `pad_reader` 的原厂 Linux 带着原厂的 `pmic-pon-log.ko`，`dmesg | grep "PMIC PON log"` 可以对照。
+- 存储错误 0，显卡复位 0，Firefox 子进程都在。
 
 ## 可以参考的两个项目（2026-12-25，只在线读过，没有下载源码，也没有改我们的代码）
 
