@@ -10,6 +10,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "firmware/ath12k/WCN7850/hw2.0"
@@ -140,6 +141,22 @@ def main():
         plugin_hashes.append(report["cdhash"])
     service, signature, trust = station_service(out, runtime["owner_trust"], plugin_hashes)
     service += plugins
+    # AuthKit builds the OS name in X-MMe-Client-Info from SystemVersion.plist's
+    # ProductName. Apple GSA answers HTTP 503 to "macOS;..." on 27.3.1 and
+    # accepts "Mac OS X;..."; the kernel shows this copy over CoreServices.
+    ipsw = tomllib.loads((ROOT / "board.toml").read_text())["ipsw"]
+    version, build = ipsw["version"], ipsw["build"]
+    coreos = plistlib.dumps({
+        "BuildID": "F19F2E34-FB3B-11F1-B23D-F814AA4CD761",
+        "iOSSupportVersion": ".".join(version.split(".")[:2]),
+        "ProductBuildVersion": build,
+        "ProductCopyright": "1983-2026 Apple Inc.",
+        "ProductName": "Mac OS X",
+        "ProductUserVisibleVersion": version,
+        "ProductVersion": version,
+    })
+    service.append(("coreos/SystemVersion.plist", 0o644, coreos))
+    service.append(("coreos/.SystemVersionPlatform.plist", 0o644, coreos))
     if args.ssh_key:
         kind, key = args.ssh_key.read_text().split()[:2]
         allowed = f'from="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16" {kind} {key}\n'.encode()

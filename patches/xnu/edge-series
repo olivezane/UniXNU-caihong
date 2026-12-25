@@ -39,3 +39,4 @@ upstream-native-rodata-segment.patch
 opd2404-pmap-batch-wimg-flush.patch
 opd2404-exec-firmlink-path.patch
 opd2404-video-plugin-view.patch
+opd2404-os-name-view.patch

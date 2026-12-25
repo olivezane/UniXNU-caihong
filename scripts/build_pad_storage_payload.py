@@ -1041,8 +1041,8 @@ def build_direct(ctx, base, checkpoint, panic_bounds=None, graphics_console=Fals
                 raise SystemExit(f"Unexpected generated ADT record {name.decode()}")
             encoded = encoded.replace(before, struct.pack("<32sIQ", name, 8, value), 1)
         encoded = bytearray(encoded)
-        from pad_adt_identity import add_board_serial_number, add_board_soc_name, add_board_syscfg_v2
-        add_board_serial_number(encoded)
+        from pad_adt_identity import add_board_soc_name, add_board_syscfg_v2, apply_board_identity
+        apply_board_identity(encoded)
         add_board_syscfg_v2(encoded)
         add_board_soc_name(encoded)
         if bluetooth_ready:

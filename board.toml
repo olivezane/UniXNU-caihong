@@ -111,17 +111,12 @@ root_match_volume_uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
 boot-uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
 apfs-preboot-uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
 
+# The root identity (Mac17,11 / K114c / K114cAP / Apple Inc.) comes from the macOS profile.
+# The per-installation Apple-format serial and MLB are added by scripts/pad_adt_identity.py.
 [adt.root.string]
-model = "OPD2404"
-target-type = "caihong"
-target-sub-type = "OP5D77L1"
-compatible = "oneplus,opd2404"
-manufacturer = "OnePlus"
 
 [adt.product.string]
 product-name = "OnePlus Pad Pro"
-product-description = "OnePlus Pad Pro OPD2404"
-unique-model = "OP5D77L1"
 # The seven internal panel timings share the same 8-bit SDR sRGB profile.
 artwork-display-gamut = "sRGB"
 

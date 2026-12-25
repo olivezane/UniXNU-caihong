@@ -11,7 +11,6 @@ import sys
 import tempfile
 import tomllib
 import uuid
-import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,60 +18,10 @@ from stage_pad_scoped_gpu import (
     ADDON, CORE_SCRIPTS, PAYLOAD, ROOT,
     entries, inventory, read, sha, trust_modules, write_json, write_ufs_fat,
 )
-from pad_adt_identity import add_board_serial_number, add_board_soc_name, add_board_syscfg_v2
+from pad_adt_identity import add_board_soc_name, add_board_syscfg_v2, apply_board_identity
 from pad_adt_identity import _walk_adt
 from build_pad_bluetooth import add_bluetooth_properties
 from prepare_pad_touch_inputs import probe_firmware
-
-
-def upgrade_nvram_proxy(data):
-    """Expand volatile CHRP NVRAM bank to 32 KiB with both common and system partitions.
-
-    macOS powerd stores battery-health in the system NVRAM namespace (40A0DDD2-...);
-    the default 8 KiB bank only has a 2 KiB common partition and no system partition,
-    causing powerd to fail writes with kIOReturnNoSpace -> 0xe00002ca every 10 seconds.
-    """
-    nodes = {}
-    if _walk_adt(data, 0, (), nodes)[0] != len(data):
-        raise ValueError("Unexpected ADT length before NVRAM upgrade")
-    _, _, _, props = nodes[("chosen",)]
-    if "nvram-bank-size" not in props or "nvram-proxy-data" not in props:
-        return
-
-    def chrp_header(name: bytes, size: int) -> bytearray:
-        raw = bytearray(struct.pack("<BBH12s", 0x70, 0, size // 16, name))
-        checksum = sum(raw)
-        while checksum > 255:
-            checksum = (checksum & 255) + (checksum >> 8)
-        raw[1] = checksum
-        return raw
-
-    bank_size = 32768
-    common_total = 16 + 12288
-    system_total = 16 + 12288
-    image = bytearray(bank_size)
-    image[:16] = chrp_header(b"nvram", 32)
-    off = 32
-    image[off : off + 16] = chrp_header(b"common", common_total)
-    off += common_total
-    image[off : off + 16] = chrp_header(b"system", system_total)
-    off += system_total
-    image[off : off + 16] = chrp_header(b"free", bank_size - off)
-    struct.pack_into("<I", image, 16, zlib.adler32(image[20:]) & 0xFFFFFFFF)
-
-    bs_off, bs_len = props["nvram-bank-size"]
-    if bs_len != 4:
-        raise ValueError(f"Unexpected nvram-bank-size length: {bs_len}")
-    struct.pack_into("<I", data, bs_off, bank_size)
-
-    # Re-walk in case offsets are checked, then replace nvram-proxy-data in place.
-    px_off, px_len = props["nvram-proxy-data"]
-    old_padded = px_len + (-px_len % 4)
-    new_blob = bytes(image)
-    new_padded = new_blob + bytes(-len(new_blob) % 4)
-    data[px_off - 4 : px_off + old_padded] = struct.pack("<I", len(new_blob)) + new_padded
-    if _walk_adt(data, 0)[0] != len(data):
-        raise ValueError("Invalid ADT after upgrading NVRAM proxy")
 
 
 def add_touch_probe_firmware(data):
@@ -393,11 +342,10 @@ def main() -> None:
         if adt_data.count(amfi_tag) == 1:
             amfi_pos = adt_data.index(amfi_tag) + len(amfi_tag)
             adt_data[amfi_pos : amfi_pos + 4] = struct.pack("<I", 0)
-        add_board_serial_number(adt_data)
+        apply_board_identity(adt_data)
         add_board_syscfg_v2(adt_data)
         add_board_soc_name(adt_data)
         add_touch_probe_firmware(adt_data)
-        upgrade_nvram_proxy(adt_data)
         if build.get("bluetooth_linked"):
             add_bluetooth_properties(
                 adt_data,

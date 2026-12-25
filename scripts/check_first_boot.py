@@ -17,7 +17,9 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "sources/UniXNU/scripts"), str(ROOT / "scripts")]
-from pad_adt_identity import _walk_adt
+from pad_adt_identity import (
+    _walk_adt, derived_wifi_mac, load_apple_identity, v3_nvram_variables, NVRAM_APPLE_GUID,
+)
 from unixnu import ramdisk
 
 NAMES = ("ram.toml", "kernel.macho", "kernel.macho.trustcache", "kernel.macho.gpuaddon", "kernel.macho.vroot", "kernel.macho.adt")
@@ -63,12 +65,39 @@ def main():
           f"{len(arguments)} bytes")
 
     # The kernel accepts only the system it was signed for, so the boot volume and the system on the tablet must be of one build.
+    adt = bytearray(ram["kernel.macho.adt"])
     nodes = {}
-    _walk_adt(bytearray(ram["kernel.macho.adt"]), 0, (), nodes)
+    _walk_adt(adt, 0, (), nodes)
     properties = nodes[("chosen",)][3]
     offset, length = properties["boot-uuid"]
     uuid = ram["kernel.macho.adt"][offset:offset + length].rstrip(b"\0").decode()
     check(f"starts the system volume of {build}", uuid == volumes["os_volume_uuid"], uuid)
+    identities = {}
+    for path in ((), ("chosen",), ("product",)):
+        identities[path] = nodes[path][3]
+
+    def adt_value(node, key):
+        at, size = identities[node][key]
+        return bytes(adt[at:at + size])
+
+    identity = load_apple_identity()
+    check("Apple model identity",
+          adt_value((), "model") == b"Mac17,11\0"
+          and adt_value((), "target-type") == b"K114c\0"
+          and adt_value((), "target-sub-type") == b"K114cAP\0"
+          and adt_value((), "compatible").split(b"\0", 1)[0] == b"K114cAP",
+          adt_value((), "model").rstrip(b"\0").decode())
+    check("Apple serial and MLB",
+          adt_value((), "serial-number") == identity["serial"].encode() + b"\0"
+          and adt_value((), "mlb-serial-number") == identity["mlb"].encode() + b"\0"
+          and len(identity["serial"]) == 10 and len(identity["mlb"]) == 17)
+    bank = adt_value(("chosen",), "nvram-proxy-data")
+    variables = v3_nvram_variables(bank)
+    check("NVRAM MLB and ROM",
+          variables.get((NVRAM_APPLE_GUID, "MLB")) == identity["mlb"].encode()
+          and variables.get((NVRAM_APPLE_GUID, "ROM")) == derived_wifi_mac(adt)
+          and struct.unpack_from("<I", adt_value(("chosen",), "nvram-bank-size"))[0] == len(bank)
+          and struct.unpack_from("<I", adt_value(("chosen",), "nvram-raw"))[0] == 0)
     policies = ROOT / f"out/build/opd2404/macos-27.3-26C5035r/opd2404_macos/tree/build/verified-root-{build}"
     for name in ("OS", "SystemOS", "App"):
         record = json.loads((policies / name / "verification.json").read_text())
@@ -94,6 +123,13 @@ def main():
     video = json.loads((ROOT / "out/power-caihong/video-service/report.json").read_text())
     check("the video plug-in is trusted", bytes.fromhex(video["cdhash"]) in trusted)
     check("the kernel shows the video plug-in to the system", b"/private/var/ngpu/video\0" in ram["kernel.macho"])
+    check("the kernel shows the Mac OS X SystemVersion over CoreServices",
+          b"/private/var/ngpu/coreos\0" in ram["kernel.macho"]
+          and b"/System/Library/CoreServices\0" in ram["kernel.macho"]
+          and b"/System/Volumes/Preboot/Cryptexes/OS/System/Library/CoreServices\0" in ram["kernel.macho"]
+          and b"ProductName" in files.get("coreos/SystemVersion.plist", b"")
+          and b"Mac OS X" in files.get("coreos/SystemVersion.plist", b"")
+          and files.get("coreos/.SystemVersionPlatform.plist") == files.get("coreos/SystemVersion.plist"))
     check("the kernel looks for the stand-in", b"/private/var/ngpu/bin/unixnu-absentd" in ram["kernel.macho"])
     check("only the two blocked services", b"/usr/libexec/mobileactivationd,/usr/libexec/cryptexd\0" in ram["kernel.macho"])
     check("the reason of a restart", b"PADBTPAN" in ram["kernel.macho"] and b"power chip: no log" in ram["kernel.macho"])

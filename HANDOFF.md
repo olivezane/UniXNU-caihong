@@ -3,7 +3,28 @@
 规矩、和 breezeczz 的差别、当前结论在 `CLAUDE.md`。这里只放过程：试过什么、看到什么、排除了什么。新的写在最上面。
 时间是电脑时间。没写"用户看到"的，都是从日志或计数读出来的。
 
-## 当前安装（2026-12-25 22:51）
+## 当前安装（2026-12-26 00:19）
+
+`out/known-good/20261225-2356-icloud-osname2/`（内核 sha256 `b03768df…`，镜像哈希见目录内 `SHA256SUMS`）已按用户同意用 `fastboot flash userdata out/candidates/20261225-2356-icloud-osname2/userdata-boot.img` 刷入启动区，随后 `fastboot boot .../boot.img` 从内部存储启动。只写启动区，root 和数据区没动。
+重启后 SSH 可连：`sw_vers --productName` 为 `Mac OS X`，`hw.product=Mac17,11`、`hw.target=K114cAP`，两处 `/private/var/ngpu/coreos` 的 `bindfs` 挂载都在，`Accounts4.sqlite` 有 4 条 `iCloud` 账户记录。上一个版本是 `out/known-good/20261225-2236-movie-jump/`。
+
+## 苹果账号 / iCloud：Mac17,11 身份、Anisette 状态和系统名（2026-12-26 00:02，**在平板上登录成功**）
+
+用户要求像 tiann/iDroid 那样能登录 iCloud。查了 iDroid 和它的补丁 iauth：iDroid 本身关闭了账户服务，iauth 在 iOS 里用 anisetted/nacd 补 GSA Anisette 和 Absinthe/NAC 签名；我们运行的是真实 macOS 用户态，之前日志里 `InitializeAbsinthe` 已经错误 0、设备证明 BAA 失败不影响登录，所以缺的不是那些钩子，而是设备身份和 Anisette。同平台的 yzddmr6/onepluspad-2pro-macos 已证明：ADT 报 Mac17,11、随机苹果格式序列号和 MLB 时账户与 iCloud 可登录。
+
+改动和排查过程：
+- `board.toml` 不再覆盖根身份，沿用 macOS profile 的 `Mac17,11 / K114c / K114cAP / Apple Inc.`；`/product` 的 `product-description` 和 `unique-model` 也沿用 profile（OnePlus Pad Pro 的 `product-name` 和 sRGB 的 `artwork-display-gamut` 保留）。`/product` 原有的 `fdr-product-type`/`sub-product-type=Mac17,11` 不变。
+- `scripts/pad_adt_identity.py`：每台平板首次构建时在 `private/opd2404-apple-identity.json`（不入 git，权限 0600）生成并保存 10 位苹果格式序列号和 17 位 MLB，之后每次构建沿用；ADT 根节点写入 `serial-number`、`mlb-serial-number`。`/chosen` 换成 Apple Silicon 的 V3 NVRAM bank（64 KiB，系统区 16 KiB，公共区 48 KiB），写入 `4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB` 和 `:ROM`（ROM 用驱动从 `unique-chip-id` 算出的同一个 Wi-Fi MAC）。V3 需要 `/chosen/nvram-raw=0`。旧的 32 KiB CHRP NVRAM 没有 GUID，提供不了 MLB/ROM。
+- 故意没有改 `/chosen/unique-chip-id`（ECID）：它同时是软件 AppleKeyStore 设备密钥的来源（改了 Keychain 里已有的 Wi-Fi/蓝牙/App Store 状态会解不开）和 Wi-Fi 地址的来源；所以 IOPlatformUUID、Wi-Fi/蓝牙地址、Keychain 都保持原样。MobileGestalt 缓存每次开机由内核删除（`zzyb-native-cryptex-os-view.patch`），不残留旧机型答案。
+- **第一次临时启动（23:26）**：`hw.product=Mac17,11`、`hw.target=K114cAP`、`IOPlatformSerialNumber=<本机序列号，不公开>`、`IOPlatformUUID=<本机 UUID，不公开>` 已生效；但登录时 `akd` 报 `ADIGetIDMSRouting failed -45061`、`AKAuthenticationError -7044` 和 `-22410 selected protocol key missing`。原因是旧机型时生成的 Anisette/ADI 状态（`/private/var/db/fpsd/adi/adi.pb`，14:10，1120 字节）和新的 client-info 不匹配。
+- 用户同意后用 root 把 `/private/var/db/fpsd/adi/adi.pb`、`adi.pb.lck` 改名为 `adi.pb.old`、`adi.pb.lck.old` 备份；`launchctl kickstart -k system/com.apple.adid` 被 SIP 拒绝（错误 150），改用 `kill -TERM 508`，新 `adid` 生成空的 `adi.pb`。再次登录时 `akd` 重新做 provisioning，收到 `Start provisioning response code: 503`、`No response body for start provisioning request!`、`AKAnisetteError -8007`。
+- **503 的原因**：macOS 27.3.1 的 `AuthKit` 从 `SystemVersion.plist` 的 `ProductName` 构造 `X-MMe-Client-Info`，得到 `<Mac17,11> <macOS;27.3.1;26C91> <com.apple.AuthKit/1 (com.apple.akd/1.0)>`。在平板上用 curl 对 `https://gsa.apple.com/grandslam/GsService2` 实测：`<macOS;...>` 返回 503，`<Mac OS X;...>` 返回 404（到达后端）；社区 SideStore #1745、iloader #1203 记录了 2026-11-19 后的这个变化。
+- `patches/xnu/opd2404-os-name-view.patch`：在 `native_owner_macos_addon_sbin` 增加两处只读 union：`/private/var/ngpu/coreos` 到 `/System/Library/CoreServices` 和 `/System/Volumes/Preboot/Cryptexes/OS/System/Library/CoreServices`。`scripts/build_pad_wifi_addon.py` 在附加包 `coreos/` 生成 `SystemVersion.plist` 和 `.SystemVersionPlatform.plist`，只把 `ProductName` 改成 `Mac OS X`（版本/构建仍取 `board.toml`；BuildID 暂时固定为 26C91 的 `F19F2E34-FB3B-11F1-B23D-F814AA4CD761`，换 macOS 版本时要更新）。`scripts/check_first_boot.py` 核对两处路径、两个文件和 `Mac OS X`。
+- **第一次只覆盖 `/System/Library/CoreServices` 不够**：重启后 `plutil /System/Library/CoreServices/SystemVersion.plist` 已是 `Mac OS X`，但 `sw_vers` 和 `AuthKit` 仍报 `macOS`。反查 CoreFoundation：`__CFCopySupplementalVersionDictionary` 读的是 `/System/Cryptexes/OS/System/Library/CoreServices/SystemVersion.plist`（`/System/Cryptexes/OS` 指向 `/System/Volumes/Preboot/Cryptexes/OS`），而 `/System` 挂到 preboot 路径的 bindfs 看不到后来挂在 `/System/Library/CoreServices` 的嵌套挂载。加第二处绑定后，`sw_vers` 显示 `ProductName: Mac OS X`，`AKDevice._osName`/`ak_clientInfoHeader` 也变成 `<Mac17,11> <Mac OS X;27.3.1;26C91>`。
+- **结果（2026-12-26 00:02，用户说“好了”）**：`Accounts4.sqlite` 出现 `iCloud` 和用户邮箱的账户记录；`cloudd` 的 CloudKit 请求返回 HTTP 200，记录“successfully saved to the server”，`identityservicesd`/`apsd` 注册了推送 token。BAA 仍失败（`SecKeyCreateRandomKey_ios -26275`，没有安全隔区），和以前一样不影响登录。未测试退出登录、全部 iCloud 服务或重启后（当前为内存启动）。
+- 镜像：`out/candidates/20261225-2356-icloud-osname2/`，已复制到 `out/known-good/20261225-2356-icloud-osname2/` 并刷入启动区（内核 sha256 `b03768df…`，`ram-boot.img` `16d5b276…`，`userdata-boot.img` `0585da51…`）；`check_first_boot.py` 全部 ALL OK。刷入后从内部存储启动确认修复生效。`adi.pb.old` 和 `adi.pb.lck.old` 备份留在 `/private/var/db/fpsd/adi/`。之前候选 `20261225-2321-icloud-identity/` 和 `20261225-2345-icloud-osname/` 保留。
+
+## 上一个安装（2026-12-25 22:51）
 
 `out/known-good/20261225-2236-movie-jump/`（跳转后内存更快放掉，AV1 停顿后继续放不丢帧），用户同意后把 `userdata-boot.img` 刷入启动区（最后写到 1 GiB，数据没动），从内部存储启动。
 跳转测试 400 帧和 270 帧都丢 0（`jump-flashed.txt`），HDR 检查全部 good，存储错误 0，没有崩溃记录。上一个版本是 `20261225-2214-hdr-fastboot3`（4K HDR、重播内存、Fastboot 应用）。
