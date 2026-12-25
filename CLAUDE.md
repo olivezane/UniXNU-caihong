@@ -24,6 +24,7 @@ The device tree and vendor firmware must come from this tablet (`proprietary-fil
 
 - **Ask the owner, and wait for a clear yes, before** you write the partition table, erase or flash `userdata`, flash any other
   partition, or change charging. Say what is lost and whether it can be undone. `userdata` holds the owner's current macOS data.
+- To get into fastboot: `open /Applications/Fastboot.app` over SSH (about 20 s). It restarts the tablet, so ask the owner first.
 - Start images with `fastboot boot`. To try a new build, use `out/first-boot/ram-boot.img`: it carries the kernel and add-ons itself, so
   nothing is flashed. Flash the boot area only when the owner asks for it.
 - UFS multi-queue, inline encryption and 9 V charging run with his defaults: the owner agreed on 2026-12-24. His deepest standby
@@ -181,8 +182,8 @@ there, not here**; this file keeps only rules, differences and current conclusio
 
 - **Goal set by the owner on 2026-12-24:** as usable as his v519 on his tablet. Fix what differs because of the firmware and the kept partition table.
   The list of differences is in `HANDOFF.md`.
-- **Installed since 2026-12-25 21:11:** `out/known-good/20261225-2039-sandbox-video/` (hardware video decoding for programs in a sandbox) on macOS 27.3.1 (26C91). Before it `20261225-2011-startup4/` (records why the tablet restarted; go back to it if the tablet restarts by itself), `20261225-1359-absentd/` (Firefox, the stand-in for blocked services),
-  `20261225-1246-wifi-login/` (open and WPA Enterprise networks) and, for CVE-2026-114015, `20261225-1130-26c91/`. The `userdata-boot.img` of these five fits this system only; the images named below belong to 26C62 and need its system back first (`HANDOFF.md`).
+- **Installed since 2026-12-25 22:23:** `out/known-good/20261225-2214-hdr-fastboot3/` (HDR movies, Fastboot.app) on macOS 27.3.1 (26C91). Before it `20261225-2039-sandbox-video/` (hardware video decoding for programs in a sandbox), `20261225-2011-startup4/` (records why the tablet restarted; go back to it if the tablet restarts by itself), `20261225-1359-absentd/` (Firefox, the stand-in for blocked services),
+  `20261225-1246-wifi-login/` (open and WPA Enterprise networks) and, for CVE-2026-114015, `20261225-1130-26c91/`. The `userdata-boot.img` of these six fits this system only; the images named below belong to 26C62 and need its system back first (`HANDOFF.md`).
 - **Before that, on 26C62:** `out/known-good/20261225-0010-keep-picture/`: his defaults for UFS multi-queue, encryption, 9 V charging and USB power, plus
   the magnetic keyboard, camera, microphone, Photo Booth and speaker level fixes, the standby changes and the kept picture. To install a boot area: `fastboot flash userdata userdata-boot.img` (root
   and data stay), then `fastboot boot boot.img`. Earlier ones, kept to go back: `20261224-2315-photo-volume`, `20261224-2250-keyboard-camera`, `20261224-2205-his-original`, `20261224-2129-safari-gpu`.
