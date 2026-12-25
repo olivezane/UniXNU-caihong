@@ -121,8 +121,8 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
 - `drivers/PadVideoService/`, `patches/xnu/opd2404-video-plugin-view.patch`: hardware video decoding for programs in a sandbox (Firefox, Chromium, App Store).
   VideoToolbox's decoding service uses our decoder only when it is asked for by name; the plug-in does that. It must appear in `/System/Library/Video/Plug-Ins`:
   from `/Library/Video/Plug-Ins` only what Apple signed is taken, without a message. Test: `scripts/tablet_sandbox_decode.sh`.
-  Works on the tablet (2026-12-25, Firefox and a sandboxed test, all four codecs), started from memory only. The first start of that image ended in a restart after
-  about 40 s without a panic text; the second did not, and nothing repeated it. Cause open, not installed (`HANDOFF.md`).
+  Works on the tablet (2026-12-25, Firefox and a sandboxed test, all four codecs). The first start of that image ended in a restart after
+  about 40 s without a panic text; the second did not, and nothing repeated it. Cause open; installed at the owner's wish (`HANDOFF.md`).
 - `PadAudioLoudness.h`: up to 6 dB more for the speakers, with a limiter, in place of the gain Android's Dolby adds. Test: `tests/pad_audio_loudness.c`.
 - `PadAudioPlugIn.c` also keeps the volume over a restart. Its input waits 1440 frames instead of 192: the microphone had gaps.
 - `PadCameraPicture.h` replaces his picture conversion, exposure and white balance (green, dark and noisy pictures in a dim room). Test:
@@ -176,8 +176,8 @@ there, not here**; this file keeps only rules, differences and current conclusio
 
 - **Goal set by the owner on 2026-12-24:** as usable as his v519 on his tablet. Fix what differs because of the firmware and the kept partition table.
   The list of differences is in `HANDOFF.md`.
-- **Installed since 2026-12-25 20:16:** `out/known-good/20261225-2011-startup4/` (records why the tablet restarted) on macOS 27.3.1 (26C91). Before it `20261225-1359-absentd/` (Firefox, the stand-in for blocked services),
-  `20261225-1246-wifi-login/` (open and WPA Enterprise networks) and, for CVE-2026-114015, `20261225-1130-26c91/`. The `userdata-boot.img` of these four fits this system only; the images named below belong to 26C62 and need its system back first (`HANDOFF.md`).
+- **Installed since 2026-12-25 21:11:** `out/known-good/20261225-2039-sandbox-video/` (hardware video decoding for programs in a sandbox) on macOS 27.3.1 (26C91). Before it `20261225-2011-startup4/` (records why the tablet restarted; go back to it if the tablet restarts by itself), `20261225-1359-absentd/` (Firefox, the stand-in for blocked services),
+  `20261225-1246-wifi-login/` (open and WPA Enterprise networks) and, for CVE-2026-114015, `20261225-1130-26c91/`. The `userdata-boot.img` of these five fits this system only; the images named below belong to 26C62 and need its system back first (`HANDOFF.md`).
 - **Before that, on 26C62:** `out/known-good/20261225-0010-keep-picture/`: his defaults for UFS multi-queue, encryption, 9 V charging and USB power, plus
   the magnetic keyboard, camera, microphone, Photo Booth and speaker level fixes, the standby changes and the kept picture. To install a boot area: `fastboot flash userdata userdata-boot.img` (root
   and data stay), then `fastboot boot boot.img`. Earlier ones, kept to go back: `20261224-2315-photo-volume`, `20261224-2250-keyboard-camera`, `20261224-2205-his-original`, `20261224-2129-safari-gpu`.
