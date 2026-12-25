@@ -121,7 +121,8 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
 - `drivers/PadVideoService/`, `patches/xnu/opd2404-video-plugin-view.patch`: hardware video decoding for programs in a sandbox (Firefox, Chromium, App Store).
   VideoToolbox's decoding service uses our decoder only when it is asked for by name; the plug-in does that. It must appear in `/System/Library/Video/Plug-Ins`:
   from `/Library/Video/Plug-Ins` only what Apple signed is taken, without a message. Test: `scripts/tablet_sandbox_decode.sh`.
-  **Not usable yet:** the first image with it made the tablet restart about 40 s after the start (2026-12-25, cause open, `HANDOFF.md`). Do not flash an image built from this state.
+  Works on the tablet (2026-12-25, Firefox and a sandboxed test, all four codecs), started from memory only. The first start of that image ended in a restart after
+  about 40 s without a panic text; the second did not, and nothing repeated it. Cause open, not installed (`HANDOFF.md`).
 - `PadAudioLoudness.h`: up to 6 dB more for the speakers, with a limiter, in place of the gain Android's Dolby adds. Test: `tests/pad_audio_loudness.c`.
 - `PadAudioPlugIn.c` also keeps the volume over a restart. Its input waits 1440 frames instead of 192: the microphone had gaps.
 - `PadCameraPicture.h` replaces his picture conversion, exposure and white balance (green, dark and noisy pictures in a dim room). Test:
