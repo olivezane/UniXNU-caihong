@@ -3,6 +3,17 @@
 规矩、和 breezeczz 的差别、当前结论在 `CLAUDE.md`。这里只放过程：试过什么、看到什么、排除了什么。新的写在最上面。
 时间是电脑时间。没写"用户看到"的，都是从日志或计数读出来的。
 
+## 苹果账号：iCloud 提示 “unsupported device”（2026-12-25 下午，用户报告，日志还没取到）
+
+- 用户用一个没有锁定的账号登录，提示 iCloud unsupported device。当时运行的是哪个镜像不知道，平板连不上 SSH，所以**下面的原因是推断**。
+- 镜像里的身份（从 `boot.fat` 的 `.adt` 读出）：`model=OPD2404`、`target-type=caihong`、产品名 OnePlus Pad Pro、序列号 `OPD` 加平板自己的编号，都和 breezeczz 一样。只有几个供程序选兼容资源的字段写 `Mac17,11` / `Mac17,7`。
+  苹果不认识这个型号和序列号，所以拒绝 iCloud 是最可能的解释。
+- 不像是一次性密码数据（Anisette）的问题：那种情况官方 sheng 记录的是 AuthKit -43004，而我们 12-24 已经通过了密码验证。sheng 用 `vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd` 解决它，我们的 `vmm-hide` 只有 `corebrightnessd,Weather`。
+  官方写的是“Apple ID 登录完成”，没有说 iCloud。nuwa 在 iCloud 的 `signin/v2/login` 得到 HTTP 400、原因 3005，那是另一个系统版本，不能直接套用。
+- **不做**：把型号、序列号换成真 Mac 的，或伪造设备证明。
+- 下一步：平板连上后取 `akd`、`accountsd`、`AppleAccount` 相关日志，看是哪个请求被拒绝、原因代码是多少。记录里不要写账号。
+- breezeczz 的 `porting.toml` 提到他的 V11 候选版不带 `absentd`，没有说原因。官方默认带。
+
 ## 日志检查（2026-12-25 13:50，临时启动的 `20261225-1350-firefox`，只读，什么都没改）
 
 原始记录在 `out/logs/health/`（不进 git）。开机约 6 分钟，用户正在用 Firefox。按价值排序：
