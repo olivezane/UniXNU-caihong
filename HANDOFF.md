@@ -9,6 +9,24 @@
 `fastboot boot boot.img` 这条命令 20 秒没有返回，被超时终止，但平板正常启动了。
 存档 `out/known-good/20261225-2011-startup4/`。上一个版本是 `20261225-1359-absentd`。
 
+## 沙盒应用的硬件视频解码（2026-12-25 晚，镜像已编译，还没有在平板上启动过）
+
+**现状（平板，startup4，我自己的 Firefox 临时配置，本地 1080p30 噪点视频，每种 7 秒，占一个核心的百分比）**：都不掉帧，都是软件解码（`videoHardwareAccelerated: false`，内核解码计数不变）。
+H.264：`VTDecoderXPCService` 25%；HEVC：40%；VP9：媒体进程 34%；AV1：36%。4K 和 60 帧没有量。
+同一个小程序（`scripts/tablet_sandbox_decode.sh`）在沙盒外四种编码都走硬件，每种 120 帧，H.264 和 HEVC 与软件解码逐帧相同；放进沙盒后 H.264、HEVC 变软件，**VP9、AV1 连会话都建不了**（-12906）。
+
+**原因**：内核用虚拟机的方式提供解码器（`VtHost.cpp`），沙盒里的程序不许打开它，系统改由 `VTDecoderXPCService` 代办。这个服务的沙盒规则允许打开，但它不会自己选“虚拟化”的解码器，要点名才行。
+
+**做法**：一个很小的解码插件（`drivers/PadVideoService`），以普通硬件解码器的身份登记，被选中后点名要内核的解码器。思路来自 yzddmr6 的 `userland/video-service`（BSD-2-Clause-Patent）；breezeczz 和官方新版都没有。
+- VideoToolbox 依次读 `/System/Library/Video/Plug-Ins`、`/Library/Video/Plug-Ins`，**后者只收苹果签名的插件**（CoreMedia 的 `kFigRegistryAppleCodeSignRequirement`），而且不报错。所以放进附加包的 `video/`，由内核只读叠加到前者（`opd2404-video-plugin-view.patch`，官方 `macos-addon-sbin.patch` 的表里加一行）。
+- 评分 300，低于内核自己的 400：能直接打开解码器的程序（Safari 等）不变。
+- 在平板上已验证（不装任何东西，用私有函数从临时目录加载）：按系统目录的规则四项都登记上；沙盒里 `VTIsHardwareDecodeSupported` 由 0 变 1；按名字创建返回内核的 `ParavirtualizedVideoDecoder`。
+- **没有验证**：从 `VTDecoderXPCService` 里走完整个过程，它只有在镜像启动后才看得到插件。
+- 走过的弯路：`VTRegisterVideoDecoderBundleDirectory` 只收同一签名的应用包里的目录，其余情况返回 0 但什么都不做；测试程序如果进沙盒前已经连上解码器，结果是假的。
+
+**启动后要看**：`scripts/tablet_sandbox_decode.sh` 的 `sandbox` 四行都要是 `uses hardware yes`、内核计数 120、校验和与 `open` 相同；Firefox 和 Helium 放视频；Safari 照旧。
+镜像 `out/candidates/20261225-2039-sandbox-video/`。
+
 ## 反复重启的服务、重启原因（2026-12-25 晚）
 
 **重启原因：`hw.opd2404_last_reset`，已在平板上读到**，每次开机追加到 `/private/var/log/unixnu-last-reset.log`。

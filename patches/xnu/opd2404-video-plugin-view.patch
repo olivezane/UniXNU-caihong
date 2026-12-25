@@ -1,0 +1,19 @@
+Shows the add-on's video decoder plug-in among the system's own, so that programs in a sandbox get hardware decoding.
+
+VideoToolbox looks for plug-ins in /System/Library/Video/Plug-Ins and /Library/Video/Plug-Ins and takes from the second only what Apple has
+signed. The add-on's "video" directory is therefore shown over the first, read-only and as a union, like its lib and sbin directories.
+Without that directory nothing changes. Requires macos-addon-sbin.patch.
+
+--- a/bsd/kern/kern_exec.c	2026-12-25 20:36:45.121627297 +0800
++++ b/bsd/kern/kern_exec.c	2026-12-25 20:36:45.137627021 +0800
+@@ -9653,7 +9653,9 @@
+ static void
+ native_owner_macos_addon_sbin(proc_t p, user_addr_t scratch)
+ {
+-	static const char *const binds[][2] = {{"/private/var/ngpu/lib", "/usr/lib"}, {"/private/var/ngpu/sbin", "/usr/sbin"}};
++	static const char *const binds[][2] = {{"/private/var/ngpu/lib", "/usr/lib"}, {"/private/var/ngpu/sbin", "/usr/sbin"},
++	    /* VideoToolbox takes a plug-in without Apple's signature only from here (drivers/PadVideoService). */
++	    {"/private/var/ngpu/video", "/System/Library/Video/Plug-Ins"}};
+ 	int status = 0;
+ 	for (size_t i = 0; i < sizeof(binds) / sizeof(binds[0]); ++i) {
+ 		vnode_t directory = NULLVP;

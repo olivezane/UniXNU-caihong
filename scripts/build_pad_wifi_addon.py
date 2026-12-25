@@ -91,6 +91,7 @@ def main():
     parser.add_argument("--video-firmware", type=Path, help="The tablet's vpu33_4v.mbn; needed for hardware video decoding")
     parser.add_argument("--ssh-key", type=Path, help="Public key of the computer that may log in over SSH from the local network")
     parser.add_argument("--audio-hal", type=Path, help="Output of build_pad_audio_hal.py; adds the CoreAudio plug-in")
+    parser.add_argument("--video-service", type=Path, help="Output of build_pad_video_service.py; hardware decoding for sandboxed programs")
     parser.add_argument("--output", type=Path, default=ROOT / "out/wifi-wcn7850/runtime")
     args = parser.parse_args()
     if not (args.stock or args.firmware):
@@ -127,17 +128,17 @@ def main():
             raise ValueError("Unexpected video firmware or duplicate addon path")
         entries.append((target, 0o644, body))
         assets["video"] = {"sha256": bound["sha256"], "bytes": len(body)}
-    audio, audio_hashes = [], []
-    if args.audio_hal:
-        report = json.loads((args.audio_hal / "report.json").read_text())
+    plugins, plugin_hashes = [], []
+    for folder in filter(None, (args.audio_hal, args.video_service)):
+        report = json.loads((folder / "report.json").read_text())
         for name, checksum in report["files"].items():
-            body = (args.audio_hal / name).read_bytes()
+            body = (folder / name).read_bytes()
             if hashlib.sha256(body).hexdigest() != checksum:
-                raise ValueError(f"The CoreAudio plug-in differs from its build record: {name}")
-            audio.append((name, 0o755 if "/MacOS/" in name else 0o644, body))
-        audio_hashes.append(report["cdhash"])
-    service, signature, trust = station_service(out, runtime["owner_trust"], audio_hashes)
-    service += audio
+                raise ValueError(f"The plug-in differs from its build record: {name}")
+            plugins.append((name, 0o755 if "/MacOS/" in name else 0o644, body))
+        plugin_hashes.append(report["cdhash"])
+    service, signature, trust = station_service(out, runtime["owner_trust"], plugin_hashes)
+    service += plugins
     if args.ssh_key:
         kind, key = args.ssh_key.read_text().split()[:2]
         allowed = f'from="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16" {kind} {key}\n'.encode()

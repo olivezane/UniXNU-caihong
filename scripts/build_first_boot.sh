@@ -71,8 +71,11 @@ python3 scripts/build_pad_absentd.py
 python3 scripts/build_base_addon.py
 # The boot shim plus the Wi-Fi firmware, the network service and the CoreAudio plug-in for the speakers.
 python3 scripts/build_pad_audio_hal.py
+# Hardware video decoding for programs in a sandbox (Firefox, Chromium, apps from the App Store).
+python3 scripts/build_pad_video_service.py
 python3 scripts/build_pad_wifi_addon.py --firmware ../inputs/firmware/wifi --metal out/first-boot/base-addon/runtime.json --stock-amss \
-    --ssh-key .cache/ssh/tablet.pub --audio-hal out/power-caihong/audio-hal --video-firmware ../inputs/firmware/video/vpu33_4v.mbn --output out/first-boot/wireless
+    --ssh-key .cache/ssh/tablet.pub --audio-hal out/power-caihong/audio-hal --video-service out/power-caihong/video-service \
+    --video-firmware ../inputs/firmware/video/vpu33_4v.mbn --output out/first-boot/wireless
 # Without --stay-in-macos nothing feeds the firmware's 32 second watchdog and every boot ends in a reset.
 # UFS multi-queue, inline encryption and 9 V charging run with his defaults (on), as the owner asked on 2026-12-24. deep-sleep=0: system
 # sleep keeps the main supply on, because nothing stops the storage link before it goes. Ask the owner before leaving it out.

@@ -91,6 +91,9 @@ def main():
 
     absentd = json.loads((ROOT / "out/power-caihong/absentd/report.json").read_text())
     check("the stand-in for blocked services is trusted", bytes.fromhex(absentd["cdhash"]) in trusted)
+    video = json.loads((ROOT / "out/power-caihong/video-service/report.json").read_text())
+    check("the video plug-in is trusted", bytes.fromhex(video["cdhash"]) in trusted)
+    check("the kernel shows the video plug-in to the system", b"/private/var/ngpu/video\0" in ram["kernel.macho"])
     check("the kernel looks for the stand-in", b"/private/var/ngpu/bin/unixnu-absentd" in ram["kernel.macho"])
     check("only the two blocked services", b"/usr/libexec/mobileactivationd,/usr/libexec/cryptexd\0" in ram["kernel.macho"])
     check("the reason of a restart", b"PADBTPAN" in ram["kernel.macho"] and b"power chip: no log" in ram["kernel.macho"])
@@ -101,6 +104,7 @@ def main():
     parts = {"NativeAdrenoMetal": list(metal.rglob("Contents/MacOS/NativeAdrenoMetal")),
              "OPD2404Audio": list((ROOT / "out/power-caihong/audio-hal").rglob("Contents/MacOS/OPD2404Audio")),
              "startup.sh": [ROOT / "package/startup/startup.sh"],
+             "PadVideoService": [ROOT / "out/power-caihong/video-service/video/PadVideoService.bundle/Contents/MacOS/PadVideoService"],
              "unixnu-absentd": [ROOT / "out/power-caihong/absentd/bin/unixnu-absentd"],
              "org.unixnu.startup.plist": [ROOT / "package/startup/org.unixnu.startup.plist"],
              "power-guard.sh": [ROOT / "package/power-guard/power-guard.sh"]}

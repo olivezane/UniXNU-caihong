@@ -118,6 +118,9 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
     line `video-layer` counts these and gives the reason. The same goes for a movie turned in a way the display cannot do.
   - `build_pad_wifi_addon.py --video-firmware`: puts the tablet's `vpu33_4v.mbn` into the image. Without it every hardware decode fails
     (`fw_rc=-2` in the record; `rpmh=7` there is normal).
+- `drivers/PadVideoService/`, `patches/xnu/opd2404-video-plugin-view.patch`: hardware video decoding for programs in a sandbox (Firefox, Chromium, App Store).
+  VideoToolbox's decoding service uses our decoder only when it is asked for by name; the plug-in does that. It must appear in `/System/Library/Video/Plug-Ins`:
+  from `/Library/Video/Plug-Ins` only what Apple signed is taken, without a message. Test: `scripts/tablet_sandbox_decode.sh`. Not yet started on the tablet.
 - `PadAudioLoudness.h`: up to 6 dB more for the speakers, with a limiter, in place of the gain Android's Dolby adds. Test: `tests/pad_audio_loudness.c`.
 - `PadAudioPlugIn.c` also keeps the volume over a restart. Its input waits 1440 frames instead of 192: the microphone had gaps.
 - `PadCameraPicture.h` replaces his picture conversion, exposure and white balance (green, dark and noisy pictures in a dim room). Test:
