@@ -24,6 +24,7 @@
   另外两个看起来停了，其实是因为数据区里还留着旧的 `unixnu-absentd`（`/private/var/ngpu/bin`，换镜像不会删），19:56:56 还有它的崩溃报告。**所以那两次不能证明禁用有效。** 对方的机器能用这个办法，原因没有查。
 - 现在：占位程序恢复；`patches/xnu/opd2404-deny-exec-seputil.patch` 把 `/usr/libexec/seputil` 加进内核名单。系统里只有 `prngseedd` 用它（查过 26C91 的 LaunchDaemons 和 LaunchAgents）。它没有安全隔区可用，每次约 0.05 秒就退出，每 10 秒一次。
   两个试验镜像留下的禁用设置，`startup.sh` 会撤掉一次。
+- 镜像 `out/candidates/20261225-2003-startup3/`，电脑上的检查全部通过，**还没在平板上运行**。要看：`prngseedd` 是否在第一次触发后被移除，`runs` 不再增加，三份 `unixnu-absentd` 崩溃报告是否就是全部代价。
 
 **两次临时启动（都没有刷入）**：存储错误 0，显卡复位 0，Firefox 正常。
 
