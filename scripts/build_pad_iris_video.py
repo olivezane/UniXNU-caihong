@@ -41,6 +41,7 @@ def board_objects(tree, namespace):
         "caihong-encoder-v2.patch",
         "caihong-decoder-capabilities.patch",
         "caihong-message-race.patch",
+        "opd2404-guest-surfaces.patch",
     ):
         subprocess.run(
             ["patch", "--batch", "--fuzz=0", "-p1", "-i", DEVICE / "patches/iris33" / patch_name],

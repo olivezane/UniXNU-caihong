@@ -63,6 +63,11 @@ if ! grep -q nm_v2_gl_clip_depth $WORK/native-metal/objc/NativeAdrenoMetalV2/Nat
     git -C $WORK/native-metal apply $PWD/patches/native-metal/opengl-depth-once.patch
     rm -f $METAL/plugin-build.json
 fi
+# HDR movies (most 4K videos of web sites) were black: macOS reads them in two pixel formats the driver did not know.
+if ! grep -q nm_v2_is_rgb_420_2plane $WORK/native-metal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm; then
+    git -C $WORK/native-metal apply $PWD/patches/native-metal/hdr-movie-formats.patch
+    rm -f $METAL/plugin-build.json
+fi
 [ -f $METAL/plugin-build.json ] || python3 scripts/build_pad_native_metal_r3.py --source .cache/pad-metal-linux/native-metal
 python3 scripts/build_pad_coverd.py
 # Takes the place of mobileactivationd and cryptexd, which the kernel does not start (deny-exec): launchd then stops trying.

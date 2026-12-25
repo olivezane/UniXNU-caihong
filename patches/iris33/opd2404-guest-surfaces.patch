@@ -1,0 +1,61 @@
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -2649,6 +2649,20 @@
+     return nullptr;
+ }
+ 
++// The guest's surfaces looked up so far. Our client holds each of them, so a movie played again in the same session, or a jump in it, kept
++// another six (150 MB for a 4K movie) until VideoToolbox's session ended. The capture slots must have let theirs go before.
++void forgetGuestSurfaces(Session *s) {
++    if (!s->surfaceLock) return;
++    IOLockLock(s->surfaceLock);
++    if (s->surfaces) {
++        s->surfaces->clientClose();
++        OSSafeReleaseNULL(s->surfaces);
++    }
++    s->knownCount = s->knownNext = 0;
++    OSSafeReleaseNULL(s->holder);
++    IOLockUnlock(s->surfaceLock);
++}
++
+ // The iris media session and everything of the device's the session holds (teardown, or its worker when the session idles).
+ void closeDevice(Session *s) {
+     if (s->open) {
+@@ -2664,6 +2678,7 @@
+     }
+     s->open = s->outputStreaming = s->captureStreaming = s->fast = s->direct = false;
+     s->captureCount = 0;
++    forgetGuestSurfaces(s);
+ }
+ 
+ void teardown(Session *s) {
+@@ -2700,14 +2715,6 @@
+     s->skipLogged = false;
+     s->frameHead = s->frameTail = 0;
+     s->finishWanted = s->draining = false;
+-    if (s->surfaces) {
+-        IOLockLock(s->surfaceLock);
+-        s->surfaces->clientClose();
+-        OSSafeReleaseNULL(s->surfaces);
+-        s->knownCount = 0;
+-        IOLockUnlock(s->surfaceLock);
+-    }
+-    OSSafeReleaseNULL(s->holder);
+ }
+ 
+ // dsup/esup: the properties the codec has, by name, each {PropertyType, ReadWriteStatus} (as macOS's host lists its
+@@ -3534,8 +3541,14 @@
+                 // A pool another process made (WebKit's: the task may not look it up by ID, kIOReturnNotPermitted): through the
+                 // process's own client, as an efrm's frame.
+                 if (!surface && s->surfaces) {
++                    const bool before = s->holder != nullptr;
+                     if (!s->holder) s->holder = processSurfaceClient(c->pid);
+                     surface = s->holder && lookupSurface(s->surfaces, surfaces[0], view, s->holder);
++                    // Not the way for this process either: with `holder` kept, every later surface was refused too and the movie stopped.
++                    if (!surface) {
++                        OSSafeReleaseNULL(s->holder);
++                        if (before) surface = lookupSurface(s->surfaces, surfaces[0], view);
++                    }
+                 }
+                 if (surface) {
+                     if (s->knownCount < 64) s->known[s->knownCount++] = {surfaces[0], view};

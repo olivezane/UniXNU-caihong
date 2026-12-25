@@ -85,6 +85,9 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
   pictures with black parts. The old port had this fix; keep it whenever the driver changes. Test: `scripts/tablet_surface_check.sh`.
 - `patches/native-metal/opengl-depth-once.patch`: OpenGL's depth was converted twice on macOS, so neighbouring layers of a Firefox page tied and
   flickered. Test: `scripts/tablet_gl_depth_check.sh [BUNDLE]`. Drop it when the driver has the fix.
+- `patches/native-metal/hdr-movie-formats.patch`: HDR movies (many 4K videos of web sites) were black, because the driver did not know the two pixel formats macOS reads
+  them in. Test: `scripts/tablet_hdr_check.sh [BUNDLE]`. Drop it when the driver has the fix.
+- `patches/iris33/opd2404-guest-surfaces.patch`: a movie that is played again or jumped in no longer keeps 150 MB (4K) each time in the decoding service.
 - `patches/xnu/opd2404-exec-firmlink-path.patch`: programs that LaunchServices starts as `/System/Volumes/Data/Applications/...` run as `/Applications/...`, as
   on a Mac. Without it Firefox's web processes cannot read their own files and end after a second.
 - `patches/xnu/upstream-macos-gpu-bundles-sandbox-map.patch`: official UniXNU patch (2026-12-21), unchanged. Our UniXNU is older than it. Apple's sandbox
