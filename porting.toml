@@ -200,8 +200,8 @@ configuration = ["--iris33 for the kernel and --video-firmware for the add-on; w
 procedure = ["Play a movie on a web page.", "scripts/tablet_sandbox_decode.sh decodes four codecs in software, as an ordinary program and in a sandbox."]
 findings = ["Two messages of the decoder could overtake each other: 401 of 3 million lost in a host model, 0 with caihong-message-race.patch.", "Programs in a sandbox (Firefox) got no hardware decoding: VTDecoderXPCService leaves out the paravirtualized decoders of the kernel unless one is asked for by name. drivers/PadVideoService asks by name.", "VideoToolbox takes plug-ins from /Library/Video/Plug-Ins only with Apple's signature; the kernel therefore shows the add-on's directory over /System/Library/Video/Plug-Ins."]
 completion = ["Movies on web pages play with sound."]
-limits = ["Hardware encoding and local 4K files were not tried on this tablet.", "The image with PadVideoService has not been started; hardware decoding through VTDecoderXPCService was not observed yet."]
-next_action = ["Start the image with PadVideoService and run scripts/tablet_sandbox_decode.sh.", "Play a 4K HEVC file."]
+limits = ["Hardware encoding and local 4K files were not tried on this tablet.", "The first image with PadVideoService made the tablet restart about 40 s after the start; the cause is open. Decoded pictures through VTDecoderXPCService were not observed yet."]
+next_action = ["Find the cause of the restart: on the installed system, close sessions that got no data and decode in two programs at once.", "Play a 4K HEVC file."]
 evidence = [{ kind = "device", reference = "HANDOFF.md", command = "sysctl hw.opd2404_iris33_status", revision = "edc484dfbf5fee7cb509e3a218898b719c80c2bd", result = "The owner watches web video in Safari; decoder errors 0." }]
 
 [[area]]

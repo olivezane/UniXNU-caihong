@@ -9,7 +9,14 @@
 `fastboot boot boot.img` 这条命令 20 秒没有返回，被超时终止，但平板正常启动了。
 存档 `out/known-good/20261225-2011-startup4/`。上一个版本是 `20261225-1359-absentd`。
 
-## 沙盒应用的硬件视频解码（2026-12-25 晚，镜像已编译，还没有在平板上启动过）
+## 沙盒应用的硬件视频解码（2026-12-25 晚，**第一个镜像会让平板自己重启，不能刷入**）
+
+**20:42 临时启动 `out/candidates/20261225-2039-sandbox-video-RESTARTS/`，开机约 40 秒后（电脑时间约 20:43:31）平板停住，随后自己重启进 recovery。原因还没有查明。** 记录在 `out/logs/crash-20261225-sandbox-video/`。
+- 已看到：插件出现在系统目录里。Firefox 随开机启动，它的媒体进程经 `VTDecoderXPCService` 拿到了内核的解码器：VP9、AV1 各开了一个会话，没有送进任何一帧就关了。所以“点名”这条路是通的；**经过它解出画面还没有看到**。
+- 停住前约 11 秒就是这次“试开”。停住的时刻同时有两件事：Firefox 恢复上次的页面，`tablet_sandbox_decode.sh` 开始后约 7 秒（传完文件，可能已在编译或解码）。日志的最后约 3 秒没有存下来，分不清是哪一件。
+- 没有崩溃文本（第 255 格是空的），电源芯片只记了 `off=processor`。像是整机卡死后由看门狗重启，这是推断。温度和以前各次开机相同（同一时刻 74 到 77°C），8 个核心到最后一条记录都在走。
+- 装好的系统上没有试过的用法：开了会话不送数据就关；两个程序同时解码。以前的测试都是一个接一个。先在装好的系统上用普通程序试这两样，能重现就是内核解码驱动的问题，不必每次换镜像。实验可能再次让平板重启，要先问用户。实验时把日志实时传到电脑，这样最后几秒不会丢。
+- 读记录时注意：启动记录里会混着上一次启动的尾巴（`uptime_ms - elapsed_ms` 突然改变的地方就是分界）；平板刚开机时时钟是旧的，`log show` 要按 `bootUUID` 分开。`machTimestamp` 按 24 MHz 换算。
 
 **现状（平板，startup4，我自己的 Firefox 临时配置，本地 1080p30 噪点视频，每种 7 秒，占一个核心的百分比）**：都不掉帧，都是软件解码（`videoHardwareAccelerated: false`，内核解码计数不变）。
 H.264：`VTDecoderXPCService` 25%；HEVC：40%；VP9：媒体进程 34%；AV1：36%。4K 和 60 帧没有量。
@@ -21,11 +28,9 @@ H.264：`VTDecoderXPCService` 25%；HEVC：40%；VP9：媒体进程 34%；AV1：
 - VideoToolbox 依次读 `/System/Library/Video/Plug-Ins`、`/Library/Video/Plug-Ins`，**后者只收苹果签名的插件**（CoreMedia 的 `kFigRegistryAppleCodeSignRequirement`），而且不报错。所以放进附加包的 `video/`，由内核只读叠加到前者（`opd2404-video-plugin-view.patch`，官方 `macos-addon-sbin.patch` 的表里加一行）。
 - 评分 300，低于内核自己的 400：能直接打开解码器的程序（Safari 等）不变。
 - 在平板上已验证（不装任何东西，用私有函数从临时目录加载）：按系统目录的规则四项都登记上；沙盒里 `VTIsHardwareDecodeSupported` 由 0 变 1；按名字创建返回内核的 `ParavirtualizedVideoDecoder`。
-- **没有验证**：从 `VTDecoderXPCService` 里走完整个过程，它只有在镜像启动后才看得到插件。
 - 走过的弯路：`VTRegisterVideoDecoderBundleDirectory` 只收同一签名的应用包里的目录，其余情况返回 0 但什么都不做；测试程序如果进沙盒前已经连上解码器，结果是假的。
 
 **启动后要看**：`scripts/tablet_sandbox_decode.sh` 的 `sandbox` 四行都要是 `uses hardware yes`、内核计数 120、校验和与 `open` 相同；Firefox 和 Helium 放视频；Safari 照旧。
-镜像 `out/candidates/20261225-2039-sandbox-video/`。
 
 ## 反复重启的服务、重启原因（2026-12-25 晚）
 
