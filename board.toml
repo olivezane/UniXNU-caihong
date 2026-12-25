@@ -43,20 +43,21 @@ embedded_components = { ArmDTPlatform = "build_pad_armdtplatform.py", VirtioMmio
 
 [kernel.prelink]
 tool = "scripts/prelink_pad_kernel.py"
-kernelcache_sha256 = "7e467fe71f477b9ccdb9aa6381f0531cf604d407d7df9cbdf69d4e95937b109e"
+kernelcache_sha256 = "0c825660283362c6cfaf03a042f4d3e819d1c83d75b9d8fef980db0965157b87"
 early_security_init = "com.apple.driver.AppleMobileFileIntegrity=0xfffffe00098497a8"
 
 [ipsw]
-url = "https://updates.cdn-apple.com/2026FallFCS/4686dae0-e307-41d0-91de-505318423d84/UniversalMac_27.3_26C62_Restore.ipsw"
-build = "26C62"
+url = "https://updates.cdn-apple.com/2026FallFCS/b4fd2908-58c9-4027-b19b-0a631089ba22/UniversalMac_27.3.1_26C91_Restore.ipsw"
+version = "27.3.1"
+build = "26C91"
 
 [root]
-os_volume_uuid = "A1F403C5-3F35-493E-9265-223E2549ECF9"
-os_image_sha256 = "09751f838c922bc2fcd0f96263691e4e65935b12cc21255aabd0ed82421cc6db"
-systemos_volume_uuid = "43687859-CAD9-420B-B162-FBF59D0D016C"
-systemos_image_sha256 = "f256a51d353572172d90366446f569b75ea23dd31b61453a086154e588c4a97c"
-app_volume_uuid = "F6E84ED8-DAA3-4414-81E8-D96CF0DBFFBA"
-app_image_sha256 = "39d84bfdfb7ed778ee7e9b3340a20b2dbfe4bb4c9c092d47d0f5ffa9931b479e"
+os_volume_uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
+os_image_sha256 = "efda5932e82e16be774cc93f6fb75072dfc8033f44f2c4a7bcfd0ebc90679f02"
+systemos_volume_uuid = "5D539B86-239C-47DB-AF3B-814AC7D54482"
+systemos_image_sha256 = "fb1c25bc24936addb7dbf524db6d57fb552abf5fdb4598d2631bbd28d5d2c4fc"
+app_volume_uuid = "8954AB8F-1EC7-4520-B41C-D1739B3E5597"
+app_image_sha256 = "dce4486e4d8e380b32fff4500e10c60cd97ede2dccfa8a5e2b63f7a85d31a326"
 
 [device_tree]
 source = "device:dts/opd2404.dts"
@@ -104,11 +105,11 @@ chip_id = "6050"
 unique_chip_id = "required"
 owned_memory_size = "0x200000000"
 owned_memory_outside_ranges = 64
-root_match_volume_uuid = "A1F403C5-3F35-493E-9265-223E2549ECF9"
+root_match_volume_uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
 
 [adt.chosen.string]
-boot-uuid = "A1F403C5-3F35-493E-9265-223E2549ECF9"
-apfs-preboot-uuid = "A1F403C5-3F35-493E-9265-223E2549ECF9"
+boot-uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
+apfs-preboot-uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
 
 [adt.root.string]
 model = "OPD2404"
@@ -133,7 +134,7 @@ sleep-disabled = 1
 [payload.runtime]
 tool = "scripts/build_pad_boot_runtime.py"
 target = "macos27"
-build = "26C62"
+build = "26C91"
 data_seed_tool = "scripts/make-macos-data-seed.py"
 data_gib = 32
 skip_setup = false

@@ -35,6 +35,7 @@ def main():
     pinned_kc = {
         "26C5035r": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
         "26C62": "7e467fe71f477b9ccdb9aa6381f0531cf604d407d7df9cbdf69d4e95937b109e",
+        "26C91": "0c825660283362c6cfaf03a042f4d3e819d1c83d75b9d8fef980db0965157b87",
     }.get(build)
     cache = (DEVICE / f"out/build/ipsw/{build}/kernelcache.decompressed").read_bytes()
     if not pinned_kc or sha(cache) != pinned_kc:

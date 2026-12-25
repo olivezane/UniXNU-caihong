@@ -20,7 +20,7 @@ def main():
     from kernel_target import ARCH, IOS_VERSION
 
     build = os.environ.get("UNIXNU_IPSW_BUILD", "26C5035r")
-    if (ARCH, IOS_VERSION.split(".")[0], os.environ.get("UNIXNU_XNU_TARGET")) != ("arm64e", "27", "macosx") or build not in ("26C5035r", "26C62"):
+    if (ARCH, IOS_VERSION.split(".")[0], os.environ.get("UNIXNU_XNU_TARGET")) != ("arm64e", "27", "macosx") or build not in ("26C5035r", "26C62", "26C91"):
         raise SystemExit("The A750 accelerator bindings require the OPD2404 arm64e macOS profile")
     local_abi = DEVICE / f"scripts/abi-{build}/ioaccelerator-base-abi-{build}.json"
     plan_path = local_abi if local_abi.is_file() else UPSTREAM / f"scripts/data/ioaccelerator-base-abi-{build}.json"
@@ -51,7 +51,7 @@ def main():
     if not llvm:
         raise SystemExit("The Linux arm64e build requires LLVM objcopy")
     source = source.replace(original, "llvm = Path(linux_objcopy).parent")
-    source = source.replace("BUILD == '26C5035r'", "BUILD in ('26C5035r', '26C62')")
+    source = source.replace("BUILD == '26C5035r'", "BUILD in ('26C5035r', '26C62', '26C91')")
     local_plan = tree / f"build/gpu-analysis/ioaccelerator-base-abi-{build}.json"
     local_plan.parent.mkdir(parents=True, exist_ok=True)
     if local_plan.exists() and local_plan.read_bytes() != plan_path.read_bytes():

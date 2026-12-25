@@ -64,6 +64,9 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
 - Never run `fastboot flash partition`. This tablet's bootloader calls its erase function on the whole storage unit before it
   writes a new table (read from the code of the stock `abl_b`), which would also remove `persist` and the other partitions there.
 - `scripts/*.py`: his serial is replaced by `bound_serial("adb")`, which reads `device.json`.
+- Another macOS build: `scripts/build_first_boot.sh --system` makes `userdata-system.img` (boot volume and macOS, the data stays). The kernel starts only the
+  system it was signed for, so boot volume and system must be of one build. `scripts/build_base_addon.py` renews Apple's trust lists for the build in
+  `board.toml`; without that, changed programs are refused. After every build: `python3 scripts/check_first_boot.py`.
 - `scripts/build_first_boot.sh`: builds everything for the first boot. `--kernel-arg` and `--edge-scheduler` were added to
   `build_pad_storage_payload.py` for it, and `build_pad_display.py` supplies stand-ins for the modules that build leaves out.
 - `PadAdsp.cpp`, `PadAdspFirmware.*`: from the old port. They start the audio DSP, which battery level, charging and speakers need, with
@@ -121,7 +124,7 @@ a conflict; read his changes to them first.
 From the official [porting records](https://unixnu.com/porting/records) and [device repository](https://unixnu.com/porting/device-repository) pages:
 
 1. Read the area in `porting.toml`, `HANDOFF.md` and the official page of the area.
-2. Change the code, run the matching file in `tests/`, then `source private/env.sh; bash scripts/build_first_boot.sh --kernel` (3 minutes).
+2. Change the code, run the matching file in `tests/`, then `source private/env.sh; bash scripts/build_first_boot.sh --kernel` (3 minutes) and `python3 scripts/check_first_boot.py`.
 3. Keep the images in `out/candidates/DATE-NAME/` with their SHA-256 and try them with `fastboot boot ram-boot.img`. Flash only when the owner asks.
 4. Put what was seen into the findings or evidence of the area: `device` evidence only for results on this tablet, with the command and the full commit.
    The checker asks this of every area that owns a changed file. The process goes into `HANDOFF.md`.

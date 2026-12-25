@@ -105,8 +105,11 @@ def main():
     parser.add_argument("--root", type=Path, default=base / "unixnu-root.img")
     parser.add_argument("--data", type=Path, default=base / "unixnu-data.apfs")
     parser.add_argument("--output", type=Path, default=ROOT / "out/first-boot/userdata.img")
-    parser.add_argument("--boot-only", action="store_true",
-                        help="Carry only the boot volume. Root and data on the tablet stay as they are")
+    kept = parser.add_mutually_exclusive_group()
+    kept.add_argument("--boot-only", action="store_true",
+                      help="Carry only the boot volume. Root and data on the tablet stay as they are")
+    kept.add_argument("--keep-data", action="store_true",
+                      help="Carry the boot volume and the system (another macOS build). The data on the tablet stays as it is")
     args = parser.parse_args()
     want = constants()
     root_first = USERDATA_FIRST + want["BootBlocks"]
@@ -127,7 +130,7 @@ def main():
                 ("boot", args.boot, USERDATA_FIRST, want["BootBlocks"], want["BootBlocks"]),
                 ("root", args.root, root_first, want["RootBlocks"], want["RootBlocks"]),
                 ("data", args.data, data_first, data_blocks, DATA_ZEROED)):
-            if args.boot_only and name != "boot":
+            if args.boot_only and name != "boot" or args.keep_data and name == "data":
                 sparse.add(SKIP, blocks)
                 continue
             size = add_image(sparse, path, blocks, zeroed)
@@ -141,7 +144,7 @@ def main():
             digest.update(block)
     report = dict(device="OPD2404", partition="userdata", image=str(args.output), image_sha256=digest.hexdigest(),
                   image_bytes=args.output.stat().st_size, expanded_bytes=sparse.blocks * BLOCK, chunks=sparse.chunks,
-                  parts=parts, erases_userdata=not args.boot_only, device_writes_performed=False)
+                  parts=parts, erases_userdata=not (args.boot_only or args.keep_data), device_writes_performed=False)
     args.output.with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 

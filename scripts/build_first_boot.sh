@@ -1,6 +1,9 @@
 #!/bin/bash
 # Build the first-boot files of the macOS-only installation. Host only; writes to no device.
-# Results: out/first-boot/carrier/boot.img (fastboot boot) and out/first-boot/userdata.img (fastboot flash userdata).
+# Results: out/first-boot/carrier/boot.img (fastboot boot) and one of these for `fastboot flash userdata`:
+#   userdata.img         everything, erases the data on the tablet. Only without an option: 16 GB, and needed for a new installation only.
+#   userdata-system.img  with --system: boot volume and macOS itself, for another macOS build. The data stays.
+#   userdata-boot.img    always: the boot volume. macOS and the data stay.
 # The native display needs evidence/direct-ufs-gop-device.json from a real boot of this tablet (observed 2026-12-24).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,7 +20,7 @@ if [ "${1:-}" = "" ]; then
         --ufs-boot --ufs-ready-fix --ufs-read-check --ufs-fat-check --handoff-watchdog boot --keep-firmware-display \
         --claim-scanout-clocks --claim-scanout-supplies --no-charger-adsp --ram-payload
 fi
-# --kernel keeps the firmware, --payload-only also keeps the kernel. The firmware must match no kernel in particular.
+# --kernel and --system keep the firmware, --payload-only also keeps the kernel. The firmware must match no kernel in particular.
 if [ "${1:-}" != --payload-only ]; then
     ADRENO=.cache/pad-metal-linux/adreno740-0bd6c5e
     # --dpu-commit-active: his frame queue. His display document (docs/caihong-dpu.md, v390) measures hw.opd2404_dpu_reuse_layout, which
@@ -57,6 +60,7 @@ if ! grep -q 'Photo Booth stills' $WORK/native-metal/objc/NativeAdrenoMetalV2/Na
 fi
 [ -f $METAL/plugin-build.json ] || python3 scripts/build_pad_native_metal_r3.py --source .cache/pad-metal-linux/native-metal
 python3 scripts/build_pad_coverd.py
+python3 scripts/build_base_addon.py
 # The boot shim plus the Wi-Fi firmware, the network service and the CoreAudio plug-in for the speakers.
 python3 scripts/build_pad_audio_hal.py
 python3 scripts/build_pad_wifi_addon.py --firmware ../inputs/firmware/wifi --metal out/first-boot/base-addon/runtime.json --stock-amss \
@@ -94,7 +98,10 @@ os.link(record["boot"], parent / "boot.fat")
 EOF
 python3 scripts/stage_pad_dualmode.py --parent $PWD/out/first-boot/stage-parent --coverd $PWD/out/power-caihong/coverd \
     --gpu-bundle $PWD/$METAL --output $PWD/$STAGED
-python3 scripts/build_userdata_image.py --boot $STAGED/boot.fat
+case "${1:-}" in
+    "") python3 scripts/build_userdata_image.py --boot $STAGED/boot.fat ;;
+    --system) python3 scripts/build_userdata_image.py --boot $STAGED/boot.fat --keep-data --output out/first-boot/userdata-system.img ;;
+esac
 # For later boots: replaces only the boot volume, root and data on the tablet stay.
 python3 scripts/build_userdata_image.py --boot $STAGED/boot.fat --boot-only --output out/first-boot/userdata-boot.img
 # The same kernel and add-ons in one image for `fastboot boot`, to try a build without flashing the boot volume.

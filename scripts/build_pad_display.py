@@ -830,7 +830,7 @@ def main():
     source = source.replace(abi_line, "ABI_PATH = display_abi_path")
     source = source.replace(
         "(('24A446', False), ('26C5035r', True))",
-        "(('24A446', False), ('26C5035r', True), ('26C62', True))",
+        "(('24A446', False), ('26C5035r', True), ('26C62', True), ('26C91', True))",
     )
     namespace = dict(__file__=str(TREE / "scripts/build_pad_display.py"), __name__="pad_display_recipe",
                      display_abi_path=display_abi_path)

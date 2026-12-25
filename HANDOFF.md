@@ -3,6 +3,20 @@
 规矩、和 breezeczz 的差别、当前结论在 `CLAUDE.md`。这里只放过程：试过什么、看到什么、排除了什么。新的写在最上面。
 时间是电脑时间。没写"用户看到"的，都是从日志或计数读出来的。
 
+## 升级到 macOS 27.3.1（26C91）（2026-12-25 上午，还没有上机）
+
+用户要求，为了 CVE-2026-114015（boringssl 证书校验，12-21 由 27.3.1 修复）。修复在系统文件里，所以系统镜像要换，只换启动区没有用。
+- **内核没有变**：两版 `kernelcache` 逐字节比较，只有 UUID 和 `__PRELINK_INFO` 里的编译路径、编号不同，代码、符号、指针全部相同。接口表由
+  `scripts/gen_pad_26c91_abi.py` 核对后从 26C62 沿用。公开的比较（ipsw-diffs/macos-27）只列出 WebKit、SafariShared、WebDriver、Anvil、boringssl 等 8 个库有变化。
+- **信任清单**：`out/first-boot/base-addon/owner-trust.bundle` 是 26C62 时手工做的，编译脚本不会更新，换系统后改过的程序会被拒绝运行。现在 `scripts/build_base_addon.py`
+  每次按 `board.toml` 的版本生成；用它生成 26C62 的清单，和原来的文件完全相同。
+- **启动区和系统必须是同一个版本**：内核只认签过名的那份系统。26C62 的启动镜像不能启动 26C91 的系统，反过来也不行，所以这次不能用 `ram-boot.img` 先试。
+- `build_first_boot.sh --system` 生成 `userdata-system.img`（启动区加系统，不写数据区）。逐块核对过：只写 0 到 18 GiB，内容和来源一致。
+- `scripts/check_first_boot.py` 代替以前放在临时目录里、已经丢失的几个检查脚本。先在已装的 26C62 镜像上验证过。
+- 镜像 `out/candidates/20261225-1130-26c91/`（内核 `0cb21aa1efbc`），检查全部通过。
+- **退回 26C62**：`out/ufs-100g/unixnu-root-26C62.img` 加 `out/known-good/20261225-0010-keep-picture/` 的启动区，用 `build_userdata_image.py --keep-data` 拼成一个镜像刷回去。
+  数据区不会自动还原到升级前。
+
 ## 亮屏黑一秒、自动重启、按官方格式整理仓库（2026-12-25 凌晨）
 
 **亮屏黑一秒**（用户报告，约 1 秒）。用 `scripts/tablet/screen_on_log.pl 秒数` 在平板上录用户按电源键的过程：
