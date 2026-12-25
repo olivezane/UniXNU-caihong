@@ -15,7 +15,7 @@ fi
 # Once for each version of the app, so that it stays away when the owner throws it into the bin.
 app="$root/Library/Application Support/UniXNU/Fastboot/Fastboot.app"
 have=$root/private/var/db/org.unixnu.fastboot-app
-version=$(cat "$app/Contents/MacOS/Fastboot" "$app/Contents/Info.plist" "$app/Contents/Resources/Fastboot.icns" 2>/dev/null | cksum)
+version=$(cat "$app/Contents/MacOS/Fastboot" "$app/Contents/Info.plist" "$app/Contents/Resources/Fastboot.icns" "$app/Contents/_CodeSignature/CodeResources" 2>/dev/null | cksum)
 if [ -f "$app/Contents/MacOS/Fastboot" ] && [ "$version" != "$(cat "$have" 2>/dev/null)" ]; then
     target=$root/Applications/Fastboot.app
     rm -rf "$target.new"

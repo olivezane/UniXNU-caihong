@@ -8,9 +8,9 @@
 `out/known-good/20261225-2039-sandbox-video/`（沙盒应用的硬件视频解码），用户同意后刷入启动区，见下面“沙盒应用的硬件视频解码”。上一个版本是 `20261225-2011-startup4`。
 `fastboot boot boot.img` 这条命令不返回，被超时终止，但平板正常启动。
 
-## 点一下进 fastboot 的应用（2026-12-25 晚，**还没在平板上启动过**）
+## 点一下进 fastboot 的应用（2026-12-25 晚，**开关在平板上可用，应用还没有真的重启过一次**）
 
-用户：手动进 fastboot 太麻烦，要一个点一下就能进的应用。镜像 `out/candidates/20261225-2152-hdr-fastboot/`（也含下面两处视频修复，代替 `20261225-2143-hdr-movies`）。
+用户：手动进 fastboot 太麻烦，要一个点一下就能进的应用。镜像 `out/candidates/20261225-2201-hdr-fastboot2/`（也含下面两处视频修复）。第一个 `20261225-2152-hdr-fastboot` 21:53 临时启动过。
 
 - **标记**：和 Linux 的 `reboot bootloader` 一样，PMK8550 的 SDAM `0x7100` + `0x48`，位 1 到 7 写 2。`pad_reader.py fastboot` 一直用它，这台平板的引导程序认。
 - **内核**：`package/PadFastboot.inc`，开关 `hw.opd2404_restart_to_fastboot`。写 1 后 10 分钟内的正常重启，由 `pad_halt_restart` 的最后一步写标记；重启取消了就什么也不留。
@@ -18,10 +18,13 @@
 - **应用**：`package/fastboot-app/Fastboot.c`，倒计时 5 秒，可以取消，然后请 `loginwindow` 正常重启，有没保存的文件时应用会问。第一次用系统会问是否允许控制 `loginwindow`。
   应用重新编译、内容变了以后会再问一次。`Fastboot --check` 只查开关和权限，不重启。
 - **安装**：`startup.sh` 每个版本往 `/Applications` 放一次；用户删掉后不会再放回去。测试 `bash tests/startup.sh`。
+- 第一个镜像里的应用被门禁（Gatekeeper）当成“已损坏”拦下：只签了程序，没有封装整个应用包（`codesign -v`：`code has no resources but signature indicates they must be present`）。
+  现在 `ldid16k` 签整个包，带 `_CodeSignature/CodeResources`；副本在平板上能运行。`check_first_boot.py` 会查。
+- 启动脚本在进桌面约 1 分钟后才跑到，应用那时才出现。
 - 没有 AppKit：电脑上的链接环境里没有它，对话框用 `CFUserNotification`。
 - 平时在苹果菜单里选重启仍会进 recovery，这一点没有改。
 
-## 4K（HDR）视频黑屏、重播时解码器占内存（2026-12-25 晚，**镜像还没在平板上启动过**）
+## 4K（HDR）视频黑屏、重播时解码器占内存（2026-12-25 晚，**黑屏在平板上修好了；内存的第二版还没启动过**）
 
 用户：Firefox 放 4K 视频黑屏。日志、测试输出在 `out/logs/4k-20261225/`。镜像 `out/candidates/20261225-2143-hdr-movies/`。
 
@@ -32,13 +35,17 @@
 - **修法**：`patches/native-metal/hdr-movie-formats.patch`。硬件给出 Y、Cb、Cr，系统的着色器要红=Cr、绿=Y、蓝=Cb（六种顺序都试过，只有这种灰阶是中性的，六个色块都对）。
 - **测试**：`scripts/tablet_hdr_check.sh [驱动包]`，不开窗口、不用重启。装着的驱动：PQ、HLG 共 5 行 WRONG；新驱动全部 good（SDR 差 2 以内，PQ 差 17，HLG 差 23，来自系统的色调映射）。
   新驱动的回归（直接加载）：`heap_check` 3023 次 0 错，OpenGL 深度 0/60 错，`scheduled` 0 残缺。
-- **还要量**：4K HDR 每帧在 WindowServer 里的耗时（测试程序里约 21 ms，但那时显卡频率低）。
+- **临时启动 `20261225-2152-hdr-fastboot` 后**（21:57）：`tablet_hdr_check.sh` 用系统里装的驱动全部 good；自己的 Firefox 放 4K PQ、HLG，窗口有画面（平均亮度 129、134，以前是 0），
+  硬件解码，2.3 秒 70 帧丢 0 帧。沙盒解码四种编码、`scheduled`/`completed` 0 残缺、OpenGL 深度 0/60 错。用户自己的视频还没看过。
 
 **第二个问题**，查黑屏时发现：一个会话放完再从头放（循环、跳转），解码服务每次多占 6 个画面（4K 约 150 MB），到会话结束才放。
 
 - 原因：内核替程序查找画面缓冲的 `IOSurface` 客户端一直不关。Firefox 循环一段 4 秒的 4K：36 秒后 `VTDecoderXPCService` 占 4.8 GB，196 次错误、5 次固件错误（`sys_err=0x5000003`）、丢 189 帧。
 - 偶尔一次查找失败（`stage 41`，0xe00002c2，为什么失败不清楚）后，`holder` 留着，以后每次都走不通（`stage 40/42/82`），六个槽位都空，解码停住。用户自己的 Firefox 21:21:56 也有一次。
-- 修法：`patches/iris33/opd2404-guest-surfaces.patch`：设备会话关闭时放掉这些缓冲；`holder` 不行就丢掉，退回普通查找。
+- **第一版没有用**：只在设备会话关闭时放掉。循环时它一直不关，20 秒后仍有 4.0 GB。
+- 真正的过程：系统的缓冲池不断换新画面，我们的客户端每个都占着。记录表 `known` 只有 64 格，满了会丢掉还占着的，再查同一个画面就得到 0xe00002c2（自己已有的不能再查），也就是 `stage 41`。
+- 修法（`patches/iris33/opd2404-guest-surfaces.patch`）：出现新画面、客户端已用 2 秒以上时换一个新客户端，旧的约 2 秒后关闭；画面不变就不动。设备会话关闭时全部放掉；`holder` 不行就退回普通查找。
+- 不用 Firefox 的重现：一个会话把 120 帧的 4K 放 22 轮，每轮多 6 个画面，40 秒从 585 MB 涨到 3027 MB（修之前，`out/logs/4k-20261225/loop-m-before.txt`）。
 - 它和 20:43 那次重启有没有关系不知道，没有证据。
 - 电脑上同时编三个 4K 片子会占满 16 GB 内存，系统会结束 Claude 应用（21:26 和 21:27 各一次）。一次编一个；改颜色标记和帧率用 `ffmpeg -c copy -bsf:v av1_metadata=…` / `setts`，不用重编。
 

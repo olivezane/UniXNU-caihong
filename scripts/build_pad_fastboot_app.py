@@ -71,10 +71,12 @@ def main():
                        env=env, check=True)
         subprocess.run([clang, *target, "-framework", "CoreFoundation", "-o", binary, obj, stub], env=env, check=True)
     subprocess.run([llvm / "lib/llvm-24/bin/llvm-strip", "-x", binary], env=env, check=True)
-    subprocess.run([ROOT / ".cache/runtime-tools/ldid16k", "-S", "-Hsha256", f"-I{BUNDLE_ID}", binary], env=env, check=True)
+    # The whole bundle, not only the program: Gatekeeper calls an app without sealed resources damaged and does not start it.
+    subprocess.run([ROOT / ".cache/runtime-tools/ldid16k", "-S", "-Hsha256", OUT / BUNDLE_REL], env=env, check=True)
+    seal = contents / "_CodeSignature/CodeResources"
     verify = runpy.run_path(str(ROOT / "scripts/build_pad_audio_hal.py"))["verify_and_cdhash"]
     report = dict(verify(binary, BUNDLE_ID, 2), bundle=BUNDLE_REL,
-                  files={str(path.relative_to(OUT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in (binary, plist, icns)})
+                  files={str(path.relative_to(OUT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in (binary, plist, icns, seal)})
     (OUT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"{NAME}.app: cdhash {report['cdhash']}, {report['bytes']} bytes")
 

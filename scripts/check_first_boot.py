@@ -112,6 +112,8 @@ def main():
     for name, sources in parts.items():
         inside = [sha(data) for path, data in files.items() if path.endswith("/" + name)]
         check(f"{name} is the current build", inside and set(inside) <= {sha(p.read_bytes()) for p in sources}, f"{len(inside)} in the image")
+    app = {path for path in files if "/Fastboot.app/" in path}
+    check("Fastboot.app is sealed", any(path.endswith("/_CodeSignature/CodeResources") for path in app), f"{len(app)} files")
     print("ALL OK" if good else "DO NOT USE THIS IMAGE")
     sys.exit(not good)
 
