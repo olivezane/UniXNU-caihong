@@ -10,7 +10,18 @@
  
      // Encoder properties set via eset/emul before or during streaming.
      uint32_t encBitrate = 0;
-@@ -2649,6 +2652,39 @@
+@@ -811,7 +814,9 @@
+     uint8_t message[64 + 16 * MaxCaptureBuffers];
+     Writer w(message, sizeof message);
+     w.header(cc("Dfub"), FlagHostRequest, s->uuid, __atomic_fetch_add(&s->nextHostRequest, 1, __ATOMIC_RELAXED));
+-    w.uuids(cc(",uu+"), uuids[0], count);
++    // VideoToolbox (26C91) reads ",ui+" of type "=ui+". Sent as "uu+", it was passed over, and the plug-in kept six pictures for every
++    // device session, 150 MB for a 4K movie each time it was played again.
++    w.uuids(cc(",ui+"), uuids[0], count);
+     sendToGuest(s->client, w, message);
+ }
+ 
+@@ -2649,6 +2654,39 @@
      return nullptr;
  }
  
@@ -50,7 +61,7 @@
  // The iris media session and everything of the device's the session holds (teardown, or its worker when the session idles).
  void closeDevice(Session *s) {
      if (s->open) {
-@@ -2664,6 +2700,7 @@
+@@ -2664,6 +2702,7 @@
      }
      s->open = s->outputStreaming = s->captureStreaming = s->fast = s->direct = false;
      s->captureCount = 0;
@@ -58,7 +69,7 @@
  }
  
  void teardown(Session *s) {
-@@ -2700,14 +2737,6 @@
+@@ -2700,14 +2739,6 @@
      s->skipLogged = false;
      s->frameHead = s->frameTail = 0;
      s->finishWanted = s->draining = false;
@@ -73,7 +84,7 @@
  }
  
  // dsup/esup: the properties the codec has, by name, each {PropertyType, ReadWriteStatus} (as macOS's host lists its
-@@ -3528,14 +3557,21 @@
+@@ -3528,14 +3559,21 @@
              IOLockLock(s->surfaceLock);
              for (unsigned i = 0; i < s->knownCount && !surface; ++i)
                  if (s->known[i].id == surfaces[0]) { view = s->known[i].view; surface = true; }
@@ -96,3 +107,14 @@
                  }
                  if (surface) {
                      if (s->knownCount < 64) s->known[s->knownCount++] = {surfaces[0], view};
+--- a/kernel/VtWire.h
++++ b/kernel/VtWire.h
+@@ -420,7 +420,7 @@
+     void u32(uint32_t key, uint32_t v) { uint8_t b[4]; put32(b, v); para(key, cc("=u32"), b, 4); }
+     void s64(uint32_t key, int64_t v) { uint8_t b[8]; put64(b, uint64_t(v)); para(key, cc("=s64"), b, 8); }
+     void uuid(uint32_t key, const uint8_t *u) { para(key, cc("=uui"), u, 16); }
+-    void uuids(uint32_t key, const uint8_t *u, uint32_t count) { para(key, cc("=uu+"), u, 16 * count); }   // a CFUUID array
++    void uuids(uint32_t key, const uint8_t *u, uint32_t count) { para(key, cc("=ui+"), u, 16 * count); }   // a CFUUID array
+     void plist(uint32_t key, const Plist &p, int top) {
+         uint8_t prefix[16];
+         const uint32_t start = len;
