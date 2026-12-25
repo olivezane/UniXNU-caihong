@@ -119,7 +119,7 @@ The stock OTA package is `~/Downloads/平板 Pro/17.0.0.101/1+padpro17.0.0.101cn
 - `patches/wifi/module/`, applied by `scripts/pad_wifi_module.py` to a copy of sheng's pinned `Ath12kWifi` (never edit the checkout):
   - `10-open-after-wpa.patch`: an open network can be joined after an encrypted one.
   - `20-login.patch`, `PadWifiLogin.h`: WPA/WPA2 Enterprise. macOS's `eapolclient` logs in over en0 and gives the driver the master key, wpa_supplicant does
-    the key handshake. Active only when the beacon asks for 802.1X. **Not tried on the tablet yet.** Tests, 5 s, no hardware: `python3 scripts/pad_wifi_module.py`.
+    the key handshake. Active only when the beacon asks for 802.1X. Seen on the tablet on 2026-12-25 with a WPA2 network (PEAP). Tests, 5 s, no hardware: `python3 scripts/pad_wifi_module.py`.
 - `hw.opd2404_wifi_log`: the driver's last 512 messages. `scripts/tablet/wifi_record.sh` keeps them on the tablet while SSH is cut by a change of network.
 
 Keep local changes small so that his updates merge easily: `git fetch upstream && git merge upstream/main`. The four files named at the top stay ours in
