@@ -7,10 +7,12 @@
 
 原始记录在 `out/logs/health/`（不进 git）。开机约 6 分钟，用户正在用 Firefox。按价值排序：
 
-1. **缺官方的占位程序 `unixnu-absentd`（没有修）。** 内核的 `deny-exec` 默认不让 `mobileactivationd`（设备激活，要安全隔区）和 `cryptexd` 运行，这是官方的设计，不是 26C91 带来的。官方另有占位程序代替它们启动，立刻回绝来问的程序；
+1. **缺官方的占位程序 `unixnu-absentd`（已补进镜像，还没在平板上跑过）。** 内核的 `deny-exec` 默认不让 `mobileactivationd`（设备激活，要安全隔区）和 `cryptexd` 运行，这是官方的设计，不是 26C91 带来的。官方另有占位程序代替它们启动，立刻回绝来问的程序；
    没有它就是 EPERM，launchd 每 10 秒各重试一次（记录里每分钟 12 次 `xpcproxy status=78`），而且来问的请求一直排队，没有回音（官方注释：`mdmclient` 因此永远等下去）。
    我们的附加包里只有 `unixnu-wpa_supplicant` 和 `unixnu-coverd`。breezeczz 有 `scripts/build_pad_absentd.py`，但公开的脚本里没有地方调用它，他的镜像带没带不知道。
    **和苹果账号的关系只是猜测**：登录流程可能会问 `mobileactivationd`，没有证据；账号目前是在苹果那边被锁。
+   补法：`build_first_boot.sh` 运行他的 `build_pad_absentd.py`（拆成编译、链接两步，和 `build_pad_coverd.py` 一样，否则找不到头文件），`stage_pad_dualmode.py --absentd` 放进附加包并加入信任清单，`check_first_boot.py` 核对。
+   镜像 `out/candidates/20261225-1359-absentd/`（同时带 Firefox 的两项修复，检查全部通过）。上平板后要看：`launchctl print system/com.apple.mobileactivationd` 是运行状态，`xpcproxy status=78` 不再出现。
 2. **IOSurface 刷日志**：`SID: 0x0 ... buffer->fClientTask = 0x0 not found`，13:49–13:50 共 8874 条，间隔 8.3 毫秒，即每次屏幕刷新一条，其他时间几乎没有。`logd` 同时占 12.7 % 处理器。我们的代码里没有直接的查找，来源没有查到。
 3. **温度**：用 Firefox 时处理器瞬时 67–95 °C，开机以来最高 98.4 °C，电池 40.0 °C，`over=0`。降频曲线是他的原样。同时有系统的照片分析和索引，没有量过不忙时的温度。
 4. `power-guard` 每 15 秒起十几个小进程，可以合并；10 分钟共用 0.41 秒处理器时间，收益小。

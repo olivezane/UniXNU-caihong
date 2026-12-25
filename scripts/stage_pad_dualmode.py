@@ -122,6 +122,8 @@ def main() -> None:
                     default=ROOT / "evidence/direct-ufs-edge-kernel-build.json")
     ap.add_argument("--coverd", type=Path,
                     default=ROOT / "out/power-caihong/coverd")
+    ap.add_argument("--absentd", type=Path, default=None,
+                    help="Optional directory of build_pad_absentd.py: answers for the daemons on the kernel's deny-exec list")
     ap.add_argument("--audio-hal", type=Path, default=None)
     ap.add_argument("--corefp-helper", type=Path, default=None,
                     help="Optional directory containing pure-arm64 unixnu-corefp-helper and report.json")
@@ -229,6 +231,13 @@ def main() -> None:
                 )
             files[rl_key] = (rl_mode, rl_text.encode("utf-8"))
         extra_cdhashes = [coverd_report["cdhash"]]
+        if args.absentd:
+            absentd_report = read(args.absentd / "report.json")
+            absentd_raw = (args.absentd / "bin/unixnu-absentd").read_bytes()
+            if hashlib.sha256(absentd_raw).hexdigest() != absentd_report["sha256"]:
+                raise ValueError("unixnu-absentd binary sha256 mismatch")
+            files["bin/unixnu-absentd"] = (0o755, absentd_raw)
+            extra_cdhashes.append(absentd_report["cdhash"])
         audio_hal_report = None
         if args.audio_hal:
             audio_hal_report = read(args.audio_hal / "report.json")

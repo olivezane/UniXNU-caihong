@@ -89,12 +89,17 @@ def main():
     metal = ROOT / "out/gpu-a750-inputs/linux-native-metal-r3"
     check("the driver is trusted", bytes.fromhex(re.search(r'"cdhash": "([0-9a-f]{40})"', (metal / "plugin-build.json").read_text())[1]) in trusted)
 
+    absentd = json.loads((ROOT / "out/power-caihong/absentd/report.json").read_text())
+    check("the stand-in for blocked services is trusted", bytes.fromhex(absentd["cdhash"]) in trusted)
+    check("the kernel looks for the stand-in", b"/private/var/ngpu/bin/unixnu-absentd" in ram["kernel.macho"])
+
     diagnostics = [name for name in (b"opd2404_dpu_region", b"opd2404_touch_inject", b"opd2404_gpu_sync") if name in ram["kernel.macho"]]
     check("no screen diagnostics in the kernel", not diagnostics, diagnostics or "")
     check("movie layers", b"OPD2404 video-layer: accepted" in ram["kernel.macho"])
     check("video firmware", sha(files.get("firmware/qcom/sm8650/caihong/vpu33_4v.mbn", b"")).startswith(VIDEO_FIRMWARE))
     parts = {"NativeAdrenoMetal": list(metal.rglob("Contents/MacOS/NativeAdrenoMetal")),
              "OPD2404Audio": list((ROOT / "out/power-caihong/audio-hal").rglob("Contents/MacOS/OPD2404Audio")),
+             "unixnu-absentd": [ROOT / "out/power-caihong/absentd/bin/unixnu-absentd"],
              "power-guard.sh": [ROOT / "package/power-guard/power-guard.sh"]}
     for name, sources in parts.items():
         inside = [sha(data) for path, data in files.items() if path.endswith("/" + name)]
