@@ -194,14 +194,14 @@ evidence = [{ kind = "device", reference = "HANDOFF.md", command = "scripts/tabl
 id = "video"
 status = "device-verified"
 components = ["QcomIris"]
-paths = ["package/PadIris*", "package/PadQualcommScm.h", "package/iris33/**", "patches/iris33/**", "scripts/*iris*", "tools/pad_mdt_layout.c", "drivers/PadVideoService/**", "scripts/build_pad_video_service.py", "scripts/tablet_sandbox_decode.sh", "scripts/tablet/sandbox_decode_check.m", "tests/test_pad_video_service.py", "patches/xnu/opd2404-video-plugin-view.patch"]
+paths = ["package/PadIris*", "package/PadQualcommScm.h", "package/iris33/**", "patches/iris33/**", "scripts/*iris*", "tools/pad_mdt_layout.c", "drivers/PadVideoService/**", "scripts/build_pad_video_service.py", "scripts/tablet_sandbox_decode.sh", "scripts/tablet_sandbox_steps.sh", "scripts/tablet/sandbox_decode_check.m", "tests/test_pad_video_service.py", "patches/xnu/opd2404-video-plugin-view.patch"]
 inputs = ["vpu33_4v.mbn of firmware 17.0.0.101(CN01)."]
 configuration = ["--iris33 for the kernel and --video-firmware for the add-on; without the second every hardware decode fails."]
 procedure = ["Play a movie on a web page.", "scripts/tablet_sandbox_decode.sh decodes four codecs in software, as an ordinary program and in a sandbox."]
 findings = ["Two messages of the decoder could overtake each other: 401 of 3 million lost in a host model, 0 with caihong-message-race.patch.", "Programs in a sandbox (Firefox) got no hardware decoding: VTDecoderXPCService leaves out the paravirtualized decoders of the kernel unless one is asked for by name. drivers/PadVideoService asks by name.", "VideoToolbox takes plug-ins from /Library/Video/Plug-Ins only with Apple's signature; the kernel therefore shows the add-on's directory over /System/Library/Video/Plug-Ins."]
 completion = ["Movies on web pages play with sound."]
 limits = ["Hardware encoding and local 4K files were not tried on this tablet.", "The first image with PadVideoService made the tablet restart about 40 s after the start; the cause is open. Decoded pictures through VTDecoderXPCService were not observed yet."]
-next_action = ["Find the cause of the restart: on the installed system, close sessions that got no data and decode in two programs at once.", "Play a 4K HEVC file."]
+next_action = ["Find the cause of the restart: start the image again and run scripts/tablet_sandbox_steps.sh. Closing sessions without data, four programs at once and killed programs did not cause it on the installed system.", "Play a 4K HEVC file."]
 evidence = [{ kind = "device", reference = "HANDOFF.md", command = "sysctl hw.opd2404_iris33_status", revision = "edc484dfbf5fee7cb509e3a218898b719c80c2bd", result = "The owner watches web video in Safari; decoder errors 0." }]
 
 [[area]]
