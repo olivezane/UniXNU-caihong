@@ -35,7 +35,7 @@ findings = ["With boot header 4 this bootloader takes the ramdisk of init_boot i
 completion = ["The firmware loads the kernel from the stock userdata partition and from memory."]
 limits = ["Nothing of the port is written to a boot partition: every start needs fastboot boot from a computer.", "About one start from memory in 36 hung. Starts from internal storage were not tested in a series."]
 next_action = ["Many starts in a row with the fix and without --self-ping."]
-evidence = [{ kind = "device", reference = "HANDOFF.md", command = "fastboot boot out/first-boot/carrier/boot.img", revision = "4d6e4d2cdc2f8de28f39a1e01f0ea4624ab928ab", result = "The tablet answers over the network 36 s after the start from internal storage." }]
+evidence = [{ kind = "device", reference = "HANDOFF.md", command = "fastboot boot out/first-boot/carrier/boot.img", revision = "4d6e4d2cdc2f8de28f39a1e01f0ea4624ab928ab", result = "The tablet answers over the network 36 s after the start from internal storage." }, { kind = "device", reference = "HANDOFF.md", command = "fastboot boot out/known-good/20261226-1616-gauge-check/boot.img", revision = "2f389deaacdc0fdc1238f283166857b721e459dd", result = "One start from internal storage on 2026-12-26 with the interrupt fix in the firmware: the owner confirms the desktop and no restart, about 80 s after the start. Not a series." }]
 
 [[area]]
 id = "cpu"
