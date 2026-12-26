@@ -25,7 +25,7 @@ newest() { ls -1 "$1" | grep '^start-' | sort | tail -1; }
 for i in $(seq 10 40); do touch "$T/log/start-202601$i-000000.log"; done; touch "$T/log/other.txt"
 run "$T/log" 6000000; f=$T/log/$(newest "$T/log")
 check "wait well past the previous stop" "== waiting 75 seconds before first sample" "$(head -1 "$f")"
-check "first marker reaches disk before the read" "sync system" "$(head -1 "$T/did")"
+check "first marker reaches disk before the read" "sync system" "$(grep -vm1 '^-n kern.bootargs$' "$T/did")"
 check "one marker per first-round driver read, with a shared display guard" "yes" "$(awk '
     /^sync / { pending=$2; next }
     /^-n hw\.opd2404_/ {
@@ -56,6 +56,17 @@ export OFF=1; run "$T/again" 6000000
 check "and not with it off" "0" "$(grep -c '^-n hw\.opd2404_dpu_power$' "$T/did")"
 unset OFF; run "$T/small" 3000
 check "the size is limited" "yes" "$([ "$(stat -c %s "$T/small/$(newest "$T/small")")" -lt 12000 ] && echo yes)"
+# The test image that returns to fastboot: only with its argument (all runs above had none) and only when the kernel took the mark.
+check "no restart without the argument" "0" "$(ls "$T" | grep -c '^restarted')"
+cat > "$T/bin/sysctl" <<'X'
+#!/bin/bash
+case "$*" in "-n kern.bootargs") echo "a=1 opd2404-hang-watch=1 b=2" ;; "-n hw.opd2404_restart_to_fastboot") echo "$MARK" ;; esac
+X
+printf '#!/bin/bash\necho "$*" > "$T/restarted"\n' > "$T/bin/shutdown"; chmod +x "$T/bin/shutdown"; mkdir "$T/watch"
+export MARK=-4; run "$T/watch" 6000000
+check "a refused mark: no restart" "0" "$(ls "$T" | grep -c '^restarted')"
+export MARK=1; run "$T/watch" 6000000
+check "an accepted mark: restart" "-r now" "$(cat "$T/restarted" 2>/dev/null)"
 # The reader (scripts/read_hardware_log.py): one record where all is well, one where nothing is, one that says nothing.
 judged() { printf -- "$1" > "$T/record"; python3 scripts/read_hardware_log.py "$T/record" | sed -n 's/^  \(ok\|LOOK\|--\) .*/\1/p' | paste -sd' '; }
 link='OPD2404 ath12k link: power_save=%s lost=%s result=0 offers wifi6 160MHz; in use he=1 eht=0 %sMHz at 5180; country no80=0 no160=0 no320=1 nohe=0 noeht=0; ps=1\n'

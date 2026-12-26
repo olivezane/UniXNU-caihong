@@ -20,6 +20,13 @@ file=$directory/start-$(date +%Y%m%d-%H%M%S).log
 ls -1 "$directory" | grep '^start-.*\.log$' | sort -r | tail -n +$keep | while read -r old; do rm -f "${directory:?}/${old:?}"; done
 echo "== waiting $first seconds before first sample" > "$file" || exit 1
 sleep "$first"
+# A test image for the search of a stop during the start (PadUfsBootTrace.inc): back to fastboot, but only if the kernel confirms the mark.
+case " $(sysctl -n kern.bootargs) " in *" opd2404-hang-watch=1 "*)
+    sysctl -w hw.opd2404_restart_to_fastboot=1 >> "$file" 2>&1
+    [ "$(sysctl -n hw.opd2404_restart_to_fastboot)" = 1 ] || { echo "== hang watch: fastboot refused, no restart" >> "$file"; exit 1; }
+    echo "== hang watch: restart to fastboot $(date +%T)" >> "$file"; sync
+    exec shutdown -r now ;;
+esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/hardware-log.XXXXXX") || exit 1
 trap 'rm -rf "${work:?}"' EXIT
 trap 'exit 0' TERM INT

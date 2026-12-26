@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sources/UniXNU/scripts"))
@@ -59,12 +60,21 @@ def pack(source, output, tool):
     output.write_bytes(b"".join([ramdisk.HEADER.pack(ramdisk.MAGIC, len(data), ramdisk.CHUNK, len(chunks)), *entries, *body]))
 
 
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from strings(item)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fat", type=Path, default=ROOT / "out/ufs-100g/unixnu-boot-graphics-console-trace.fat")
     parser.add_argument("--carrier", type=Path, default=ROOT / "out/first-boot/ram-carrier/boot.img")
     parser.add_argument("--output", type=Path, default=ROOT / "out/first-boot/ram-boot.img")
     parser.add_argument("--ramdisk-of", type=Path, metavar="IMAGE", help="take the packed boot volume of this earlier image, unchanged, instead of --fat")
+    parser.add_argument("--add-arg", action="append", default=[], metavar="NAME=VALUE", help="a further kernel argument, for a test image only")
     args = parser.parse_args()
     uefi = ROOT / "sources/uefi-caihong"
     if args.ramdisk_of:
@@ -99,6 +109,12 @@ def main():
             if config.count(old) != 1:
                 raise SystemExit(f"Review the changed boot menu file: {old!r}")
             config = config.replace(old, new)
+        if args.add_arg:
+            line = next(text for text in config.splitlines() if text.startswith('args = "exec-log='))
+            longer = " ".join([line.removesuffix('"'), *args.add_arg]) + '"'
+            if len(longer) - len('args = ""') >= 1000:
+                raise SystemExit("The kernel command line must stay below 1000 bytes")
+            config = config.replace(line, longer)
         (folder / "ram.toml").write_text(config)
         fat = folder / "ram.fat"
         subprocess.run(["mformat", "-C", "-F", "-T", str(FAT_MIB * 2048), "-v", "UNIXNURAM", "-N", "53484e48", "-i", fat, "::"],
@@ -120,7 +136,8 @@ def main():
         # Version 3: with 4 the bootloader takes the ramdisk of init_boot instead of this one.
         subprocess.run([sys.executable, uefi / "Resources/Scripts/mkbootimg.py", "--header_version", "3", "--kernel", kernel,
                         "--ramdisk", packed, "-o", pending], check=True)
-        report = {"image_sha256": digest(pending), "bytes": pending.stat().st_size, "carrier_sha256": digest(args.carrier),
+        entries = tomllib.loads(config)
+        report = {"image_sha256": digest(pending), "kernel_args": sorted({v for v in strings(entries) if "exec-log=" in v}), "bytes": pending.stat().st_size, "carrier_sha256": digest(args.carrier),
                   "source_fat_sha256": digest(args.fat), "ramdisk_bytes": packed.stat().st_size,
                   "boot_loop": bool(json.loads(args.carrier.with_suffix(".json").read_text()).get("boot_loop")),
                   "files": {name: digest(folder / name) for name in ("ram.toml", *FILES)}}

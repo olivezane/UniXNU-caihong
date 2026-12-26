@@ -37,6 +37,8 @@
 | 芯片随机数 | `PadRandom.h`、`PadRandom.inc` | 镜像里的种子每次相同，开机时补一次真随机数。`touch-streams` 第 2 扇区确认 256 字节、结果正常。关：`opd2404-random=0` |
 | USB 只读取硬件日志 | `scripts/pad_hardware_log.py`、`scripts/read_hardware_log.py` | 只读 Linux 下按 Data 的范围读取 APFS，取最新一份启动日志。本机实测 `touch-streams` 没有目录，`log-steps` 成功取回日志，读到第 5 分钟 |
 | 硬件日志 | `package/hardware-log/`、`tablet_logs.sh` | `touch-streams` 的数据卷里没找到采样目录。对照版 `log-steps` 在服务启动 75 秒后采样，首轮每项前写标记并请求同步。实测首轮完成，用时 5 秒。还原时撤销首轮标记和延时调整，原为 30 秒 |
+| 查启动时停住 | `PadUfsBootTrace.inc`（`padHangWatch`）、`hardware-log.sh`、`build_ram_boot.py --add-arg`、`pad_start_loop.sh`、`tests/pad_start_loop.sh` | 默认关，只给测试镜像用：`--add-arg opd2404-hang-watch=1`。第 37–47 秒每 0.2 秒一条记录，第 75 秒自己回 fastboot。12-26 从内存启动 2 次：一次正常，一次录到了约第 41 秒的重启 |
+| 电源芯片看门狗没人喂 | `PadUfsBootTrace.inc`（`padPmicSpmiWait`、`padPmicWdtInit`、`padPmicWdtUsable`）、`tests/test_pad_power_watchdog.py` | 设置时一次读写失败，看门狗就开着而不再喂，40 秒后复位。现在超时后再看一次应答，设置最多写三次，核对不过也照样喂，和原厂 `oplus_bsp_dfr_pmic_watchdog.ko` 的 `pmicwd_kthread` 一样。测试开关：`opd2404-wdt-fault`。12-26 从内存对照各 1 次：旧做法第 40.8 秒重启，电源芯片写明 `PMIC_WATCHDOG_S2`；带修复正常。23:24 已刷入，启动 1 次正常 |
 
 ## 显示
 
@@ -68,7 +70,8 @@
 | 重播和跳转不占内存、不丢帧 | `patches/iris33/opd2404-guest-surfaces.patch` | 测试 `tablet_movie_jump.sh` |
 | 消息竞争、HEVC 能力查询 | `caihong-message-race.patch`、`caihong-decoder-capabilities.patch` | 来自旧移植 |
 | 超过 2 MiB 的视频帧 | `patches/iris33/opd2404-frame-pieces.patch`、`package/iris33/VtPieces.h` | 本机实测：4K HEVC 30 帧（每帧 3.9 到 5.1 MB）反复解码，`bad 0`，`err=0`、`large=0`；没有逐像素比对。VideoToolbox 把大帧拆成几条消息，原来每条都当坏帧拒绝；现在拼好再解码。比解码器输入缓冲区还大的帧报错，不再截断。`VtPieces.h` 和测试来自 GuangYiDing/OPPO-Pad-Mini-macOS-Release（BSD-2-Clause-Patent）。测试 `tests/pad_video_pieces.cpp`。关：从 `build_pad_iris_video.py` 的列表里去掉这个补丁 |
-| 隔行 H.264 改走软件解码 | `patches/iris33/opd2404-refuse-interlaced.patch`、`package/iris33/VtInterlace.h` | 本机实测（从内存启动，没有刷写）：1080i 的 50 帧全部解出，和强制软件解码的校验值相同，沙盒里也一样；普通 H.264、HEVC 仍走硬件。驱动只会解逐行画面，隔行的要开始后才发现，播放器一直等（`9b669f50` 上重现过：15 秒没有画面）。现在看 `avcC` 就拒绝，macOS 自己换成软件解码。原厂 `msm_video.ko` 只在压缩格式（UBWC）下解隔行，我们输出的是线性格式。检查和测试来自 GuangYiDing/OPPO-Pad-Mini-macOS-Release。测试 `tests/pad_video_interlace.cpp`。关：从 `build_pad_iris_video.py` 的列表里去掉这个补丁 |
+| 隔行 H.264 改走软件解码 | `patches/iris33/opd2404-refuse-interlaced.patch`、`package/iris33/VtInterlace.h` | 本机实测（12-26 已刷入）：1080i 的 50 帧全部解出，和强制软件解码的校验值相同，沙盒里也一样；普通 H.264、HEVC 仍走硬件。驱动只会解逐行画面，隔行的要开始后才发现，播放器一直等（`9b669f50` 上重现过：15 秒没有画面）。现在看 `avcC` 就拒绝，macOS 自己换成软件解码。原厂 `msm_video.ko` 只在压缩格式（UBWC）下解隔行，我们输出的是线性格式。检查和测试来自 GuangYiDing/OPPO-Pad-Mini-macOS-Release。测试 `tests/pad_video_interlace.cpp`。关：从 `build_pad_iris_video.py` 的列表里去掉这个补丁 |
+| 视频中途换分辨率 | `patches/iris33/opd2404-size-change.patch`、`package/iris33/VtStreamSize.h` | 本机实测（12-26 已刷入）：720p、1080p、540p 连续切换，VP9、AV1 都是 90/90 帧，和 FFmpeg 的结果逐字节相同，沙盒里也一样，驱动错误 0。VP9、AV1 在同一个会话里换尺寸，后面的画面全丢（`7c119516` 之前的镜像上重现过：90 帧只出来 30 和 28 帧）。以前一收到通知就拆掉画面缓冲区；现在等旧画面全部出来，看到“最后一帧”的标记（可能带在空缓冲区上，也可能单独来）才停输出、退缓冲区，再按新尺寸向 macOS 重新要。原厂 `msm_video.ko` 也是两处都认这个标记：`handle_output_buffer` 和 `handle_session_last_flag_info`（都调用 `msm_vidc_process_psc_last_flag`），带标记的缓冲区不算坏画面。开头的尺寸和容器写的差一整块（16）以上时，也按视频流自己的。做法来自 GuangYiDing/OPPO-Pad-Mini-macOS-Release。测试 `tests/test_pad_video_size_change.py`、`tests/pad_video_stream_size.cpp`。关：从 `build_pad_iris_video.py` 的列表里去掉这个补丁 |
 
 ## 声音和摄像头
 
