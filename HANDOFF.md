@@ -5,12 +5,13 @@
 
 ## 现在装的
 
-`out/known-good/20261225-2356-icloud-osname2/`，macOS 27.3.1（26C91），2026-12-26 00:19 刷入启动区。每次开机要用电脑 `fastboot boot` 它的 `boot.img`。
+`out/known-good/20261226-1616-gauge-check/`，macOS 27.3.1（26C91），2026-12-26 16:16 刷入启动区，系统和数据没动。每次开机要用电脑 `fastboot boot` 它的 `boot.img`（`6c4b773a…`，带“没人处理的中断先关掉”的修复；更早目录里的 `boot.img` 都没有）。同一内核从内存启动过一次，正常；从内部存储启动的结果待机主确认。
 
 要退回时，下面这些可以直接刷启动区（`userdata-boot.img`），系统和数据不动：
 
 | 镜像（`out/known-good/`） | 和后一个相比缺什么 |
 | --- | --- |
+| `20261225-2356-icloud-osname2` | 触摸走 DMA、Wi-Fi 省电、真随机数、硬件日志、开机固件的卡住修复 |
 | `20261225-2236-movie-jump` | Apple 账号、iCloud |
 | `20261225-2214-hdr-fastboot3` | 跳转后更快放掉内存、AV1 不丢帧 |
 | `20261225-2039-sandbox-video` | HDR 视频、重播内存、Fastboot 应用 |
