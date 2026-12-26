@@ -4,12 +4,12 @@
 #   userdata.img         everything, erases the data on the tablet. Only without an option: 16 GB, and needed for a new installation only.
 #   userdata-system.img  with --system: boot volume and macOS itself, for another macOS build. The data stays.
 #   userdata-boot.img    always: the boot volume. macOS and the data stay.
-# The native display needs evidence/direct-ufs-gop-device.json from a real boot of this tablet (observed 2026-12-24).
+# The native display needs evidence/direct-ufs-gop-device.json from a real boot of this tablet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source private/env.sh
 export PATH="$UNIXNU_TOOLCHAIN/bin:$PATH"
-# The colour calibration of the panel from this tablet's vendor partition (/etc/display). prepare_pad_dpu.py reads it under his name, and
+# The colour calibration of the panel from this tablet's vendor partition (/etc/display). prepare_pad_dpu.py expects this file name, and
 # PadDpuColor.inc does not compile without it.
 cp ../inputs/firmware/display/qdcm_calib_data_Dual_dsi_csot_nt36532_video_mode_panel_with_DSC.json out/android-qdcm-nt36532.json
 if [ "${1:-}" = "" ]; then
@@ -23,19 +23,18 @@ fi
 # --kernel and --system keep the firmware, --payload-only also keeps the kernel. The firmware must match no kernel in particular.
 if [ "${1:-}" != --payload-only ]; then
     ADRENO=.cache/pad-metal-linux/adreno740-0bd6c5e
-    # --dpu-commit-active: his frame queue. His display document (docs/caihong-dpu.md, v390) measures hw.opd2404_dpu_reuse_layout, which
-    # exists only with this option. Without it every frame programs the whole display pipeline again.
-    # --dpu-fence-gate: a frame whose drawing has finished goes to the display from the GPU thread. The owner's image 107, which did not
-    # garble, was built with both.
-    # --a750-cp-timestamps: as in the build commands of his README. The GPU times of the Metal performance display come from it.
+    # --dpu-commit-active: the frame queue with hw.opd2404_dpu_reuse_layout (docs/caihong-dpu.md). Without it every frame programs the whole
+    # display pipeline again.
+    # --dpu-fence-gate: a frame whose drawing has finished goes to the display from the GPU thread.
+    # --a750-cp-timestamps: the GPU times of the Metal performance display come from it.
     python3 scripts/build_pad_storage_kernel.py --direct-ufs --edge-scheduler --gop-display --dpu-commit-active --dpu-fence-gate --a750-graphics \
         --a750-cp-timestamps --a750-upstream $ADRENO --iris33 --wifi-stack --bluetooth
 fi
-# breezeczz's Metal bundle: his script and his v505 source (branch pr/v505-compute-ssbo-reorder-and-batch-lut of breezeczz/NativeMetal) plus
+# The Metal driver: breezeczz's v505 source (branch pr/v505-compute-ssbo-reorder-and-batch-lut of breezeczz/NativeMetal) plus
 # patches/native-metal/shader-writes-before-render-target.patch. Without it old pictures come back in memory that is used again, which garbled
 # the window buttons while they grow under a finger.
 METAL=out/gpu-a750-inputs/linux-native-metal-r3
-# The shader compiler in it needs his patches/mesa/opd2404-a7xx-ir3-quirks.patch (three hardware faults of the Adreno 7xx). The revision
+# The shader compiler in it needs patches/mesa/opd2404-a7xx-ir3-quirks.patch (three hardware faults of the Adreno 7xx). The revision
 # string of the shader cache does not name that patch, so patches/native-metal/ changes it: the tablet must not reuse older shaders.
 WORK=$PWD/.cache/pad-metal-linux
 MESA=$WORK/upstream-20261126-stage/.cache/mesa-work
@@ -85,14 +84,14 @@ python3 scripts/build_pad_wifi_addon.py --firmware ../inputs/firmware/wifi --met
     --fastboot-app out/power-caihong/fastboot-app \
     --video-firmware ../inputs/firmware/video/vpu33_4v.mbn --output out/first-boot/wireless
 # Without --stay-in-macos nothing feeds the firmware's 32 second watchdog and every boot ends in a reset.
-# UFS multi-queue, inline encryption and 9 V charging run with his defaults (on), as the owner asked on 2026-12-24. deep-sleep=0: system
-# sleep keeps the main supply on, because nothing stops the storage link before it goes. Ask the owner before leaving it out.
+# UFS multi-queue, inline encryption and 9 V charging are on by default, as the owner agreed. deep-sleep=0: system
+# sleep keeps the main supply on, because nothing stops the storage link before it goes. Ask the owner before removing it.
 # WindowServer aborts without a Metal device. --gpu-stock-dvfs is required: without it the GPU firmware refuses the clock table.
-# offline-key-events, aks and aks-sls start his AppleKeyStoreState service (porting.toml, keystore-state). Without it every program is told
+# offline-key-events, aks and aks-sls start the AppleKeyStoreState service (porting.toml, keystore-state). Without it every program is told
 # that the device is locked: desktop widgets refuse to load and the keychain stores nothing. opd2404-a750-smmu-observe=1 is already the
 # default together with the GPU; leaving it out makes room on the command line.
 # Without --dpu-scanout 2 the display refuses every frame of more than one layer (desktop plus pointer) and WindowServer hangs. The
-# three display options belong together; the owner's old port ran with the same values on this tablet.
+# three display options belong together.
 # --pogo-keyboard: without it the driver of the official magnetic keyboard never starts.
 python3 scripts/build_pad_storage_payload.py --direct-ufs --edge-scheduler --cpu-count 8 --graphics-console-trace \
     --stay-in-macos --panic-screen \
@@ -102,7 +101,7 @@ python3 scripts/build_pad_storage_payload.py --direct-ufs --edge-scheduler --cpu
     --kernel-arg acm_fastsim=1 --kernel-arg offline-key-events=1 --kernel-arg aks=1 --kernel-arg aks-sls=3 \
     --drop-kernel-arg serial=3 --drop-kernel-arg opd2404-a750-smmu-observe=1 \
     --drop-kernel-arg armcpu-diagnostics=1 --drop-kernel-arg opd2404-page-diag=1 --drop-kernel-arg opd2404-scanout-capture=1
-# His last assembly step: his Metal bundle, the keyboard cover service, the larger NVRAM and the policy of a Mac (not an iPad) for programs.
+# Last assembly step: the Metal driver, the keyboard cover service, the larger NVRAM and the policy of a Mac (not an iPad) for programs.
 STAGED=out/first-boot/staged
 rm -rf $STAGED out/first-boot/stage-parent
 mkdir -p out/first-boot/stage-parent

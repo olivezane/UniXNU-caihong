@@ -226,7 +226,7 @@ def add_bluetooth_properties(data, *, encoding, use_stock_address=False):
     address = bytearray(hash_value.to_bytes(8, "little")[:6])
     address[0] = (address[0] & 0xfe) | 2
     legacy_address = bytes(address)
-    # Without an address captured from Android the one made from the chip number stays, as in the owner's old port.
+    # Without an address captured from Android the one made from the chip number stays.
     use_stock_address = use_stock_address and ADDRESS_FILE.exists()
     if use_stock_address:
         address = stock_address()

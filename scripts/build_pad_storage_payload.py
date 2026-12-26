@@ -1462,7 +1462,7 @@ def main():
                 timeouts["interrupt-masked"] = interrupt_mask_limit_ps
                 timeouts["interrupt-masked-b"] = interrupt_mask_limit_ps
                 # A stackshot stops all cores and panics if one does not answer within 10 ms, less than the limits
-                # above let a core mask interrupts. Core 6 of this tablet missed it on 2026-12-24 (boot at 14:38).
+                # above let a core mask interrupts. This tablet has missed it.
                 timeouts["debug-ack"] = 1_000_000_000_000
                 # The core that waits has its interrupts masked. Record that as well, like the preemption limit above.
                 machine_timeouts["u32"]["interrupt-masked-debug-mode"] = 1

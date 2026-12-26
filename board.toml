@@ -1,7 +1,6 @@
 schema_version = 2
 
 [board]
-# Native translation and VM page sizes are verified on the bound tablet.
 example = false
 name = "opd2404"
 soc = "SM8650"
@@ -121,7 +120,7 @@ product-name = "OnePlus Pad Pro"
 artwork-display-gamut = "sRGB"
 
 [adt.defaults.u32]
-# The board has CPU_ON for all cores. System suspend and its wake path are unimplemented.
+# The board has CPU_ON for all cores. Standby is handled by package/PadSleep.cpp.
 sleep-disabled = 1
 # XNU's macOS vnode sizing formula for the measured 0x3745fc000 usable bytes.
 "kern.maxvnodes" = 227423

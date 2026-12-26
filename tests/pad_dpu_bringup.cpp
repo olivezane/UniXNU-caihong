@@ -7,7 +7,7 @@
 #include "PadDpuDsiPhy.h"
 
 int main() {
-    // 1. Verify PadDpuDsc + PadDpuBringup against live v393 OPD2404 baseline.
+    // 1. Verify PadDpuDsc + PadDpuBringup against the registers of a running OPD2404.
     pad_dpu::dsc::Lane lanes[4]{};
     const auto cfg = pad_dpu::dsc::defaultOpd2404Config();
     for (unsigned i = 0; i < 4; ++i) {

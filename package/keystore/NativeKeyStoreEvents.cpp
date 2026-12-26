@@ -5,7 +5,7 @@
 // keyed from the platform identity, so the keychain works and its items survive a restart. Nothing protects that identity:
 // this offers no hardware data protection and must not be taken for secure storage.
 //
-// Answers (selectors and layouts read from the unchanged target's libaks/MobileKeyBag, see docs/touch-nt36532e.md; the set that is
+// Answers (selectors and layouts read from the unchanged target's libaks/MobileKeyBag; the set that is
 // enough for the system daemons on iOS 16.7 was established on hardware by github.com/dipa-studio/ios-sweet, whose notes document it):
 //   0, 4, 5, 12, 13, 26, 27, 55, 101, 102      succeed, no outputs (open handshake, bag/assertion/notify bookkeeping)
 //   8, 32    aks_lock_device(device, now)          on macOS (or native_aks_soft_screen_lock() > 0), latch soft screen-lock

@@ -1,54 +1,30 @@
-# Linux arm64e compiler
+# 编译工具
 
-`llvm-pad.patch` is a combined patch against LLVM
-`58c46bae21181fb4240cf964461bea738d96d50e`. It includes the pinned UniXNU
-`llvm-xnu-builtin-type.patch` and the board's host compiler compatibility work.
-The existing Linux support tools remain unchanged under `/opt/unixnu-linux`.
+在 Linux 上编译 arm64e 内核、驱动和 macOS 程序的工具。基础工具在 `/opt/unixnu-linux`，这里的脚本不会修改它。
 
-Rebuild with `python3 toolchain/build.py --jobs 16`. It creates only
-`sources/llvm-pad`, `.cache/llvm-pad-build` and `.cache/pad-toolchain`. LLVM and
-Clang test suites are disabled as requested. Set `UNIXNU_TOOLCHAIN` to the
-absolute `.cache/pad-toolchain` directory when invoking the project builder.
+## 编译器
 
-The fourth `__ptrauth` argument accepts `"authenticates-null-values"` on pointer
-types. Null initialization signs zero using the destination's actual storage
-address and discriminator. Pointer conversions preserve the source and target
-null-authentication requirements; nonnull schema changes use the existing fused
-resign operation. Unsupported options, integer uses and static objects requiring
-authenticated-null initialization fail explicitly. This compiler supports the
-contexts used by the selected XNU source; it is not a full replacement for every
-Apple Clang extension. Hardware PAC execution remains unverified.
+```bash
+python3 toolchain/build.py --jobs 16
+```
 
-The wrapper keeps every arm64e kernel archive on the profile's deployment target,
-macOS kernel configuration and function-pointer type-discrimination ABI. The macOS arm64e wrapper also enables signed block descriptors for both native block producers and XNU libclosure. The original IOHIDFamily uses that ABI when passing a block to OSAction. The
-board's `scripts/linux/prepare-xnu.py` also applies the selected profile to the
-upstream compiler-runtime object recipe.
+生成 `sources/llvm-pad`、`.cache/llvm-pad-build` 和 `.cache/pad-toolchain`。`private/env.sh` 应把 `UNIXNU_TOOLCHAIN` 设为 `.cache/pad-toolchain` 的绝对路径。
 
-LLVM's Mach-O writer stamps ABI version zero without the kernel ABI bit, even
-for `-mkernel`. The OPD2404 prelink recipe checks the arm64e kernel compile
-options before emitting the `com.apple.kernel` member with the pinned macOS
-collection's kernel ABI subtype `0xc0000002`. This updates the member header
-while preserving the emitted PAC instructions and chained fixup schemas.
+`llvm-pad.patch` 基于 LLVM `58c46bae21181fb4240cf964461bea738d96d50e`，已包含 UniXNU 的 `llvm-xnu-builtin-type.patch`。
 
-## Linux macOS boot utility
+- `__ptrauth` 的第四个参数支持 `"authenticates-null-values"`，只能用于指针。用于整数，或用于需要静态初始化空值的对象时会报错。
+- 它只覆盖所选 XNU 源码用到的语法，不能代替完整的 Apple Clang。
+- 包装器统一了内核的部署目标、函数指针签名方式和 block 描述符签名。`IOHIDFamily` 向 `OSAction` 传递 block 时依赖后者。
+- LLVM 写出的 Mach-O 缺少内核 ABI 标记，预链接脚本会补成 `0xc0000002`，不改动指令和签名。
 
-`python3 toolchain/prepare_macos_boot_tools.py` builds the pinned project's ldid
-signer for Linux with `ldid-pad.patch`. The patch retains the project's ad-hoc
-signature flag fix, selects 16 KiB CodeDirectory pages, and rounds the rewritten
-Mach-O header overlap to the same page size. Otherwise the first signed page
-would hash bytes beyond the copied header buffer.
+## 启动工具和签名
 
-The current cctools linker supports arm64e but has no TAPI reader. The preparation
-script reads the original SystemOS dyld cache through the pinned `ipsw` tool and
-represents its two required libSystem exports in an `MH_DYLIB_STUB`. This is host
-link metadata, contains no runtime implementation, and is never packaged. The
-executable loads the original `/usr/lib/libSystem.B.dylib` on macOS. Public Apple
-Libc/libpthread headers already fetched by the kernel preparation supply its C
-declarations; this narrow interface is not a general macOS SDK.
+```bash
+python3 toolchain/prepare_macos_boot_tools.py
+```
 
-`scripts/build_pad_boot_runtime.py` compiles the unchanged project
-`apfs_boot_util.c`, links with cctools to preserve the stable arm64e ABI, signs
-with the real isolated ldid, then checks its target, dependencies, CodeDirectory
-and every code/special-slot hash before adding its CDHash to the existing owner
-trust bundle. It does not invoke the host's kernel-only no-op `codesign` shim.
-The rejected SDK package downloads are recorded separately and are not inputs.
+- 编译 Linux 版 `ldid`。`ldid-pad.patch` 使用 16 KiB 签名页，文件头也按同样的大小对齐，否则第一页的哈希会算错。
+- cctools 链接器支持 arm64e，但不能读取 TAPI 文件。脚本从系统 dyld 缓存生成一个只含两个符号的 libSystem 链接桩，它只在链接时使用，不会装进平板。
+- `scripts/build_pad_boot_runtime.py` 用这些工具编译并签名 `apfs_boot_util.c`，核对全部哈希后加入信任列表。
+
+内核专用的 `codesign` 是空操作，不能用来给 macOS 程序签名。

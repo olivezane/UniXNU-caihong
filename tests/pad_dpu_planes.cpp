@@ -124,7 +124,7 @@ int main() {
         // 853x479: the odd last column and line have no chroma pair when the producer rounded down.
         const Plane oy{0,896,853,479,1,896*480}, oc{896*480,896,426,239,2,896*240};
         fit({0,0,853,479,0,0,853,479},oy,oc,896*720,true,{0,0,852,478,0,0,853,479});
-        // The surface Safari showed on the tablet on 2026-12-24, whole, scrolled and cut at the side.
+        // The surface Safari showed on the tablet, whole, scrolled and cut at the side.
         const Plane sy{59712,832,640,360,1,419392}, sc{449600,832,320,180,2,209728};
         fit({0,0,640,360,112,606,1724,970},sy,sc,638976,true,{0,0,640,360,112,606,1724,970});
         fit({0,202,640,158,112,270,1724,424},sy,sc,638976,true,{0,202,640,158,112,270,1724,424});

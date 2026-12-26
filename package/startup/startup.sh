@@ -6,7 +6,7 @@ applied=$root/private/var/db/org.unixnu.disabled-services
 record=$root/private/var/log/unixnu-last-reset.log
 date
 
-# Two test images of 2026-12-25 disabled services here, which did not help. Undone once; the kernel handles them (deny-exec).
+# Older test images disabled these services. Turn them on again, once: the kernel decides which of them may run (deny-exec).
 if [ -f "$applied" ]; then
     for name in com.apple.prngseedd com.apple.mobileactivationd com.apple.security.cryptexd; do launchctl enable "system/$name"; done
     rm -f "$applied" "$applied.new"

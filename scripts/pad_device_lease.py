@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Queue a Codex continuation behind the shared unixnuPad device lease."""
+"""Queue a Codex continuation behind the shared device lease (breezeczz's computer only)."""
 
 import argparse
 from contextlib import contextmanager

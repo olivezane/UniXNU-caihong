@@ -2,7 +2,7 @@
 // SM8650 (pineapple) 4nm DSI PHY v5.2, shared DSI_PLL0, and DSI_CTRL v2.8
 // bring-up & teardown. Follows Linux dsi_phy_7nm.c (dsi_phy_4nm_8650_cfgs) and
 // snapshots/restores live UEFI state with calibrated OPD2404 silicon defaults
-// (from out/v393-verify/dpu-dump.txt) for cold boot independent of UEFI GOP.
+// (from a register dump of a running display) for cold boot independent of UEFI GOP.
 #pragma once
 #include <stdint.h>
 
@@ -41,7 +41,7 @@ constexpr uint32_t kPllBase         = 0x500u;
 
 struct RegPair { uint16_t off; uint32_t val; };
 
-// Live OPD2404 v393 silicon defaults for DSI_CTRL0/1 (1500x2120x2 DSC 1.2 @ 120 Hz).
+// Values read from a running OPD2404 for DSI_CTRL0/1 (1500x2120x2 DSC 1.2 @ 120 Hz).
 static constexpr RegPair kDefaultCtrlRegs[] = {
     {0x010u, 0x02009130u}, // DSI_VIDEO_MODE_CTRL (widebus BIT25, non-burst sync event)
     {0x014u, 0x31211101u}, // DSI_VIDEO_MODE_SYNC_DATATYPE
@@ -73,7 +73,7 @@ static constexpr RegPair kDefaultCtrlRegs[] = {
     {0x1b8u, 0x00110006u}, // DSI_COMMAND_MODE_MDP_CTRL2
     {0x1ccu, 0x00000007u}, // DSI_VBIF_CTRL
     {0x1e8u, 0x00000000u}, // DSI_TIMING_DB_MODE
-    // Live v394 OPD2404 DSC video compression (1 packet x 1500B = 0x05dc); overwritten by live capture.
+    // OPD2404 DSC video compression (1 packet x 1500B = 0x05dc); overwritten by live capture.
     {0x2a0u, 0x05dc0b01u}, // DSI_VIDEO_COMPRESSION_MODE_CTRL
     {0x2a4u, 0x00000000u}, // DSI_VIDEO_COMPRESSION_MODE_CTRL2
     {0x2a8u, 0x39003900u}, // DSI_COMMAND_COMPRESSION_MODE_CTRL
@@ -103,7 +103,7 @@ inline void initDefault(Snapshot &s) {
     s.vreg0 = 0x44u; s.vreg1 = 0x19u;
     s.resTop = 0x3du; s.resBot = 0x38u;
     s.hstxStr = 0x88u; s.lptxStr = 0x55u;
-    // Live v393 OPD2404 D-PHY timings (0x0b4..0x0e8) for 1,251.86 Mbps/lane.
+    // OPD2404 D-PHY timings (0x0b4..0x0e8) for 1,251.86 Mbps/lane.
     static constexpr uint32_t kT[14] = {
         0x00u, 0x29u, 0x0au, 0x0bu, 0x1bu, 0x25u, 0x0bu,
         0x0bu, 0x0au, 0x02u, 0x04u, 0x00u, 0x21u, 0x10u,
@@ -112,7 +112,7 @@ inline void initDefault(Snapshot &s) {
     static constexpr uint32_t kC2[5] = {0x0au, 0x0au, 0x0au, 0x0au, 0x8au};
     static constexpr uint32_t kTd[5] = {0x40u, 0x40u, 0x40u, 0x46u, 0x41u};
     for (unsigned i = 0; i < 5u; ++i) { s.lnCfg2[i] = kC2[i]; s.lnTxDctrl[i] = kTd[i]; }
-    // Live v393 shared DSI_PLL0 VCO dividers (1,251.86 MHz).
+    // Shared DSI_PLL0 VCO dividers (1,251.86 MHz).
     s.decDiv = 0x20u; s.fracLo = 0x03u; s.fracMid = 0x67u; s.fracHi = 0x02u;
     s.analog5_1 = 0x01u; s.vcoCfg1 = 0x08u; s.clkInv1 = 0x20u; s.cmode1 = 0x10u; s.perfOpt = 0x22u;
     constexpr unsigned n = sizeof(kDefaultCtrlRegs) / sizeof(kDefaultCtrlRegs[0]);

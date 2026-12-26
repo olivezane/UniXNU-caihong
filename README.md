@@ -1,7 +1,7 @@
 # UniXNU 设备适配 · 一加平板 Pro（OPD2404），只装 macOS
 
 在一加平板 Pro（OPD2404 / caihong，骁龙 8 Gen 3，Adreno 750）上运行 macOS 27.3.1（26C91）。基于 [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong)
-（`83d6ea5`，v519），驱动和绝大部分工作都是他的。技术细节见[他的 README](https://github.com/breezeczz/UniXNU-caihong/blob/main/README.md) 和 [docs/](docs/)。
+（`83d6ea5`，v519），驱动和绝大部分工作都是他的。技术细节见[他的 README](https://github.com/breezeczz/UniXNU-caihong/blob/main/README.md)。
 
 ## 和他的版本有什么不同
 
@@ -13,19 +13,21 @@
 | 启动 | 每次用电脑 `fastboot boot` | 相同，或从安卓远程启动 |
 
 `userdata` 里：启动区在 0，系统在 1 GiB，数据在 18 GiB。另外修了一些问题，如窗口按钮花屏、Safari 没用上显卡、拍照有黑块、摄像头偏绿、
-麦克风断音、保护套和电源键唤醒，完整列表在 [CLAUDE.md](CLAUDE.md) 的 Local changes。
+麦克风断音、保护套和电源键唤醒、Apple 账号登录、HDR 视频，完整列表在 [CHANGES.md](CHANGES.md)。
 
 ## 能用什么
 
-桌面、触摸、官方磁吸键盘、Wi-Fi、蓝牙、扬声器、麦克风、前后摄像头、网页视频、U 盘、9 V 充电、自动待机、保护套唤醒，都在平板上试过。
-每一项的依据、限制和下一步在 [porting.toml](porting.toml)。
+桌面、触摸、官方磁吸键盘、Wi-Fi、蓝牙、扬声器、麦克风、前后摄像头、网页视频（含 4K、HDR）、Apple 账号和 iCloud、U 盘、9 V 充电、自动待机、保护套唤醒，都在平板上试过。
+每一项的依据和限制在 [porting.toml](porting.toml)。
 
 没试过或没开：外接显示器、蓝牙耳机、手写笔（充电已关）、最深一级待机（已关）、低电量关机、长时间待机。
+
+**已知问题：** 从内存启动（`ram-boot.img`）偶尔会卡在固件文字，原因还在查，见 [HANDOFF.md](HANDOFF.md)。
 
 ## 编译
 
 需要 Linux、[toolchain/](toolchain/) 里的 arm64e 编译器、`sources/` 下的官方源码、macOS 26C91 的 IPSW，以及从**自己这台平板**的固件包里取出的文件
-（清单和哈希见 [proprietary-files.txt](proprietary-files.txt)）。这些都不在仓库里。源码版本见 [CLAUDE.md](CLAUDE.md) 的 Build inputs。
+（清单和哈希见 [proprietary-files.txt](proprietary-files.txt)）。这些都不在仓库里。源码版本见 [CLAUDE.md](CLAUDE.md) 的 Build。
 
 ```bash
 source private/env.sh
@@ -43,7 +45,7 @@ bash scripts/build_first_boot.sh            # 全部重新编译；--kernel 不�
 
 ## 使用
 
-让平板进入 fastboot，然后：
+让平板进入 fastboot（在 macOS 里打开“应用程序”中的 Fastboot 就行），然后：
 
 ```bash
 fastboot boot out/first-boot/ram-boot.img
@@ -66,8 +68,12 @@ fastboot boot out/first-boot/carrier/boot.img
 | 文件 | 内容 |
 | --- | --- |
 | [porting.toml](porting.toml) | 本机的移植记录，[官方格式](https://unixnu.com/porting/records) |
-| [CLAUDE.md](CLAUDE.md) | 规则、本地改动、当前状态 |
-| [HANDOFF.md](HANDOFF.md) | 排查过程，新的在上面 |
-| [docs/](docs/) | breezeczz 的文档，写的是他那台平板 |
+| [CHANGES.md](CHANGES.md) | 相对 breezeczz 的全部改动，怎么关掉 |
+| [HANDOFF.md](HANDOFF.md) | 现状、没解决的问题、待测项、各主题的结论 |
+| [CLAUDE.md](CLAUDE.md) | 给 AI 助手的规则和做法 |
+| [docs/caihong-dpu.md](docs/caihong-dpu.md) | 显示控制器的工作方式、约束和诊断 |
+| [docs/gpu-acceptance-criteria.md](docs/gpu-acceptance-criteria.md) | 图形和性能验收 |
+| [docs/debugging.md](docs/debugging.md) | macOS 里的排查技巧 |
+| [package/](package/README.md)、[toolchain/](toolchain/README.md) | 驱动源码和编译工具 |
 
 官方文档：[移植步骤](https://unixnu.com/porting/steps) · [设备仓库](https://unixnu.com/porting/device-repository) · [驱动适配](https://unixnu.com/porting/drivers) · [启动排查](https://unixnu.com/porting/bring-up)。许可证见 [LICENSE](LICENSE)。

@@ -40,7 +40,7 @@ int main()
     expect(1, "start -0: fault0=voltage-too-low,too-hot fault2=voltage-too-high fault3=02 full-reset=0020(watchdog) regulator-fault on=short-power-loss\n");
     open(1, 0); start(0x87); add(4, 6, 0x83); add(4, 7, 1); start(0x1234);
     expect(1, "start -0: off=watchdog-of-the-power-chip type=warm on=1234\n");
-    // Read from this tablet on 2026-12-25 after the power key was held; the stock kernel's driver shows the same events.
+    // Read from this tablet after the power key was held; the stock kernel's driver shows the same events.
     const char *hex = "016201000cc00006094000060a00000604000005030078050501df050171c205010087010d0000010501df010f000101080000030e000004060084040700010"
         "70f70b207080001030e00000406008404070001070f70b207080002030e0000040600840407000705030078050501df050171c20501008705010085010d0000010501df010f"
         "70b201080000030e0000";

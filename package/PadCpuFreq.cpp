@@ -659,14 +659,14 @@ void governorThread(void *, wait_result_t) {
         // 2.75 GHz and boil X4 Prime (d2) to 95+ C right next to Adreno 750.
         const bool gpuSaturated = activeGaming && (gpuBusyPct >= 95u) && (maxPBusy < 850u);
         const bool cpuStarvingGpu = heavyCpuGaming && (gpuBusyPct < 92u);
-        // v452: Strict 4-way workload isolation:
+        // Four kinds of load, each with its own limits:
         // 1. Pure CPU (!activeGaming && gpuBusyPct < 25%): 100% uncapped turbo + full L3/DDR.
         // 2. Warm GPU+UI compositing (!activeGaming && framing && gpuBusyPct >= 25%):
         //    zero-LMh d3 efficiency plateau (2.59-2.75 GHz) + dynamic P-core rotation.
         // 3. Heavy CPU-bound 3D gaming (activeGaming && heavyCpuGaming && !gpuSaturated):
-        //    full v415 kHeavyGameMaxKHz + L3 1747/1555 MHz + DDR lvl 6 (<92 C).
+        //    full kHeavyGameMaxKHz + L3 1747/1555 MHz + DDR lvl 6 (<92 C).
         // 4. GPU-saturated 3D (activeGaming && gpuSaturated):
-        //    v415 low-voltage CPU knee (1.21-1.40 GHz) + L3 1152 MHz + DDR lvl 2 so CPU die
+        //    low-voltage CPU knee (1.21-1.40 GHz) + L3 1152 MHz + DDR lvl 2 so CPU die
         //    heat never pushes Adreno 750 into the 95 C thermal wall.
         const bool warmUiGpu = !activeGaming && framing && (gpuBusyPct >= 25u);
         const unsigned downHold = activeGaming ? 12u : (fastPoll ? 5u : 3u);
@@ -823,7 +823,7 @@ void governorThread(void *, wait_result_t) {
             // heavy CPU-bound 3D gaming (heavyCpuGaming && !gpuSaturated), shift the knee up
             // to 87-89 C so outdoor CPU-bound scenes don't starve Adreno 750.
             // Pure CPU benchmarks (!activeGaming: 7-Zip, Geekbench CPU, llama CPU) keep full turbo <89 C.
-            // v445: Widen cross-domain coupling from -4 C to -8 C so a localized X4 Prime hotspot
+            // Cross-domain coupling is 8 C wide so a localized X4 Prime hotspot
             // (d2=94 C) doesn't artificially push a cooler A720 cluster (d3=85 C) into the 90 C tier.
             const int32_t effTempMc = (domTempMc[d] > maxCpuTempMc - 8000) ? domTempMc[d] : (maxCpuTempMc - 8000);
             if (l.count > 1) {
@@ -1035,7 +1035,7 @@ void governorThread(void *, wait_result_t) {
         }
         IOLockUnlock(gLock);
 
-        // v449/v450: Thermal-latched dynamic P-core rotation (CLPC-style, zero thrashing).
+        // Rotation between the P-cores with a thermal latch, so that it does not go back and forth.
         // Rotate off X4 Prime (d2 = cpu7) onto A720-high (d3 = cpu2..4) once d2 is hot (>=90 C)
         // or thermally/LMh capped below d3, and require genuine thermal cooldown (<=84 C for ~750 ms)
         // before rotating back to cpu7 so WindowServer never ping-pongs across clusters.

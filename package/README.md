@@ -1,28 +1,28 @@
-This board package is reserved for OPD2404 hardware integration.
+# 驱动源码
 
-`KernelSupport.c` supplies optional sleep/exit callbacks and an explicitly
-unaccepted owner-root state while storage auditing is disabled. It never
-authorizes a root volume. The audited storage path supplies its own states
-when enabled. Shared components come from the pinned UniXNU sources. The
-macOS root and cryptex images retain the project's standard layout and trust
-policy.
+这个目录是 OPD2404 专用的内核驱动，以及随附加包装入 macOS 的程序。它们由 `scripts/build_first_boot.sh` 编译，共用部分来自固定版本的 UniXNU 源码。本地改了哪些，见 [CHANGES.md](../CHANGES.md)。
 
-`SourceStorage.cpp`, `SourceRootPolicies.cpp` and `SourceRootBinding.cpp`
-reuse UniXNU-sheng `00ba90984e831e4c6ce30ec3d8a56e6434e9f1af`'s
-public storage-class and verified-root integration. This board's startup glue
-contains the class registration and UFS/Data startup paths. It has no persistent
-log or reset path until this tablet's storage ranges and hardware ownership are
-qualified. Source policies and binding code retain the original authentication
-checks. The archive builds for arm64e/macOS and remains disabled in the initial
-kernel configuration; hardware storage and display bring-up remain pending.
+| 文件 | 内容 |
+| --- | --- |
+| `KernelSupport.c` | 启动入口和大部分 `hw.opd2404_*` 状态 |
+| `DirectUfsData.inc`、`PadUfs*`、`Source*.cpp` | 内置存储、加密、根卷和数据卷的挂载 |
+| `PadLegacyDisplay.cpp`、`PadDpu*`、`PadBacklight*` | 内屏和背光，说明见 [caihong-dpu.md](../docs/caihong-dpu.md) |
+| `PadExternalDisplay.cpp`、`PadDp.*` | 外接显示器 |
+| `PadA750*` | Adreno 750 的内核部分 |
+| `PadIris*`、`iris33/` | 视频硬解 |
+| `PadAudio*`、`PadAw882xx.*`、`PadAdsp*` | 扬声器、麦克风和音频 DSP |
+| `PadCamera*`、`PadVirtualUvc.cpp` | 摄像头，以虚拟 USB 摄像头提供给 macOS |
+| `PadTouch*`、`PadPogo*`、`PadCover*`、`PadPencilCharger.cpp` | 触摸、磁吸键盘和笔 |
+| `PadWifi*`、`PadBluetooth*` | 无线网络和蓝牙 |
+| `PadBattery.*`、`PadPmicGlink.cpp`、`PadChargerLink.cpp`、`PadSc8547.cpp` | 电池和充电 |
+| `PadSleep.cpp`、`PadCpu*`、`PadThermal*`、`PadRpmhVote.*`、`PadPowerButton.cpp` | 待机、调频、温控、供电和按键 |
+| `PadUsb*` | USB |
+| `PadUfsBootTrace.inc`、`PadLastReset.inc`、`PadPowerLog.h`、`hardware-log/` | 启动记录、重启原因和硬件日志 |
+| `keystore/`、`aes/` | 钥匙串和软件加密 |
+| `coverd/`、`power-guard/`、`startup/`、`wifi-setup/`、`remote-login/`、`fastboot-app/` | macOS 里的后台服务和 Fastboot 应用 |
+| `corefp-helper/`、`music-bridge/` | breezeczz 的可选组件，本机镜像不包含 |
 
-`PadPlatformPower.cpp` supplies the guarded macOS 27 PMGR board interface.
-The actual original PMGR nub/factory/default AON methods remain in use. The
-generated provider preserves all 544 method authentication schemas, rejects
-unsupported hardware operations, and performs no Snapdragon register access.
+需要注意：
 
-`PadLegacyDisplay.cpp` reuses the project's generic GOP lifecycle with this
-tablet's measured pitch. It excludes the reference board's peripheral probes,
-old private-offset logs and userclient interposition. The existing framebuffer
-backend/presenter sources stay unchanged. Their runtime activation is held for
-the documented UEFI handoff checkpoint.
+- `PadPlatformPower.cpp` 只向 macOS 提供它要求的电源管理接口，不操作高通寄存器。
+- 部分构建脚本靠文字匹配来修改源码。改动后要重新编译，不能只看语法。

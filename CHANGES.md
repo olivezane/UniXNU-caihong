@@ -1,0 +1,107 @@
+# 本地改动
+
+相对 breezeczz `83d6ea5`（v519）的全部改动。合并他的更新时按这份核对；原因和实测数据在 [HANDOFF.md](HANDOFF.md)。
+
+标了 **未上机** 的只在电脑上测过，其余都在这台平板上运行过。
+
+## 存储和启动
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| 不改分区表 | `build_pad_source_storage.py`、`PadProbeResetDxe.c`、`build_userdata_image.py` | 启动区、系统、数据都放在原有的 `userdata` 里，固件把它（第 14 项）当启动卷 |
+| 从内存试用 | `build_ram_boot.py`、`PAD_RAM_PAYLOAD`、`PadInitrdDxe.c` | `ram-boot.img` 自带内核和附加包，不写平板；启动头用版本 3 |
+| 一次编译全部 | `build_first_boot.sh`、`check_first_boot.py`、`build_base_addon.py` | 含 `--system`（换 macOS 版本）；信任清单按 `board.toml` 的版本生成 |
+| 卡住时报告 | `PadStuck.h`、`PadStuckReport.inc` | 只在内存启动用的固件里。30 秒起在屏幕上写出停在哪个模块，120 秒后重启回 fastboot |
+| 连续启动测试 | `--boot-loop`、`tablet_boot_loop.py` | 反复启动固件，不进 macOS |
+| 去掉 `-v`、`vc-text=1` | `board.toml` | 它们让启动慢到几分钟 |
+| 不因断网重启 | `PadUfsBootTrace.inc`（`resetWithoutWifi`） | 他的版本 60 秒没有 Wi-Fi 就重启平板 |
+| 从原厂全量包解分区并核对哈希 | `scripts/extract_stock_ota.py` | 查原厂做法用，只读全量包，不影响镜像 |
+| 序列号从 `device.json` 读 | `scripts/*.py`（`bound_serial`） | 代替写死的他的序列号 |
+| 停存储链路 | `PadUfsHibern8.h` | **未上机，默认关。** `deep-sleep=1` 先停链路，`2` 是他的原版，`0` 不用最深待机 |
+
+## 系统和账号
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| Apple 账号和 iCloud | `pad_adt_identity.py`、`private/opd2404-apple-identity.json` | 机型沿用 Mac17,11，每台平板一个固定的序列号和 MLB。ECID 不变，钥匙串和 Wi-Fi 地址因此不变 |
+| 系统名报 `Mac OS X` | `opd2404-os-name-view.patch`、附加包 `coreos/` | 苹果服务器对 `macOS` 返回 503。BuildID 写死为 26C91 的，换版本要改 |
+| 程序用短路径启动 | `opd2404-exec-firmlink-path.patch` | 否则 Firefox 的网页进程读不了自己的文件 |
+| 沙盒里可加载显卡驱动 | `upstream-macos-gpu-bundles-sandbox-map.patch` | 官方补丁，原样。Safari 靠它用上显卡。关：`gpu-bundle-mmap=0`。UniXNU 更新后可删 |
+| 占位服务 | `unixnu-absentd`（`stage_pad_dualmode.py --absentd`） | 让 `mobileactivationd`、`cryptexd` 不再每 10 秒重试。它每次开机的崩溃报告是正常的 |
+| 重启原因 | `PadLastReset.inc`、`PadPowerLog.h`、`package/startup/` | `hw.opd2404_last_reset`，每次开机记进 `/private/var/log/unixnu-last-reset.log` |
+| 点一下进 fastboot | `package/fastboot-app/`、`PadFastboot.inc` | 倒计时 5 秒后正常重启。管理员账户即可 |
+| 远程登录 | `package/remote-login/`、`tablet_ssh.sh` | 只认密钥 `.cache/ssh/tablet` |
+| 芯片随机数 | `PadRandom.h`、`PadRandom.inc` | **未上机。** 镜像里的种子每次相同，开机时补一次真随机数。关：`opd2404-random=0` |
+| 硬件日志 | `package/hardware-log/`、`tablet_logs.sh` | **未上机。** 每次开机一个文件，在 `/private/var/log/unixnu-hardware/` |
+
+## 显示
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| 视频不再卡死屏幕 | `PadDpuPlanes.h`、`PadDpuVideo.inc`、`PadDpuScanout.inc` | 接受软件解码的画面，最多放大 8 倍；仍不能显示的视频层留黑，不拒绝整帧 |
+| 亮屏马上有画面 | `PadDpuScanout.inc`（`padBlankForSleep`）、`PadDpuVblank.inc`、`PadLegacyDisplay.cpp` | 熄屏前留住当前画面。中途锁屏或系统自己关了显示时仍为黑色 |
+| 其他分辨率下的指针 | `PadDpuRm.h`、`PadDpuScanout.inc` | 指针不缩放，画面不再停住 |
+| 颜色数据 | `PadDpuColor.inc` | 取自本机 `vendor.img`，不能提交 |
+
+## 显卡（`patches/native-metal/`、`patches/mesa/`）
+
+驱动是 breezeczz 的 `1328cea`。前四个补丁在上游修好后就可以删。
+
+| 补丁 | 修的问题 | 测试 |
+| --- | --- | --- |
+| `shader-writes-before-render-target` | 窗口按钮花屏 | `tablet_heap_check.sh` |
+| `surface-read-after-scheduled` | Photo Booth 照片有黑块。换驱动时必须保留 | `tablet_surface_check.sh` |
+| `opengl-depth-once` | Firefox 滚动时闪烁 | `tablet_gl_depth_check.sh` |
+| `hdr-movie-formats` | HDR 视频黑屏 | `tablet_hdr_check.sh` |
+| `opd2404-a7xx-ir3-quirks`、`caihong-cache-revision` | 他的着色器编译器补丁，以及换掉旧缓存 | - |
+
+## 视频
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| 视频固件放进镜像 | `build_pad_wifi_addon.py --video-firmware` | 没有它硬件解码全部失败（`fw_rc=-2`） |
+| 沙盒程序的硬件解码 | `drivers/PadVideoService/`、`opd2404-video-plugin-view.patch` | Firefox、Chromium、App Store 应用。测试 `tablet_sandbox_decode.sh` |
+| 重播和跳转不占内存、不丢帧 | `patches/iris33/opd2404-guest-surfaces.patch` | 测试 `tablet_movie_jump.sh` |
+| 消息竞争、HEVC 能力查询 | `caihong-message-race.patch`、`caihong-decoder-capabilities.patch` | 来自旧移植 |
+
+## 声音和摄像头
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| 启动音频处理器 | `PadAdsp.cpp`、`PadAdspFirmware.*` | 电量、充电、扬声器都靠它。固件每次从平板的 `modem_b` 读 |
+| 音量 | `PadAudioPlugIn.c`、`PadAudioLoudness.h` | 范围到 -63.5 dB，初始一半，重启后保留；50% 以上最多加 6 dB，带限幅 |
+| 麦克风断音 | `PadAudioPlugIn.c` | 输入等 1440 帧，原来 192 |
+| 照片颜色、曝光、噪点 | `PadCameraPicture.h` | 代替他的换算、曝光和白平衡。测试 `tablet_camera_mic.sh` |
+| 偶尔没有摄像头 | `PadCamera.cpp`、`PadVirtualUvc.cpp` | 来自旧移植 |
+| 1920x1080 | `convertLarge` | **未上机。** 关：`opd2404-camera-1080=0` |
+| 虚拟摄像头空闲时不再空转 | `PadVirtualUvc.cpp` | **未上机** |
+
+## 触摸和键盘
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| 接受本机触摸固件 | `PadTouchGpio.inc` | 版本 0x1d，他的是 0x1e |
+| 蓝牙键盘 | `PadBluetoothHciShim.inc`、`PadPogoHid.inc`、`package/coverd/` | 连接参数；不再把按键写进日志 |
+| 按住电源键时不报音量键 | `PadPowerButton.cpp` | 否则强制重启时音量会跑到 100 |
+| 触摸走 SPI + DMA | `PadTouchGpi.h`、`PadTouchGpiWire.inc` | **未上机。** 出错就退回原来的引脚方式。关：`opd2404-touch-gpi=0` |
+| 熄屏时不多装一次触摸固件 | `PadTouchTransport.cpp` | **未上机** |
+
+## 待机、充电和 USB
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| 保护套和电源键唤醒 | `PadSleep.cpp` | 套子的中断目标在第 8 位；电源键的中断要打开 |
+| 合套不唤醒、按键马上亮屏 | `PadSleep.cpp`、`PadPowerButton.cpp` | 已装上，效果还没有验证 |
+| 没电关机、闲置关屏 | `package/power-guard/` | 睡眠中定时醒来看电量；插着充电器时不自动待机。没电关机还没有验证 |
+| 供电请求用完就释放 | `PadUsbDwc3.cpp`、`PadAudio.cpp` | 否则视频驱动偶尔拿不到供电 |
+| 电池循环次数 | `PadBattery.cpp` | **未上机。** 原来写死 0 |
+
+## 网络（`patches/wifi/module/`，由 `pad_wifi_module.py` 打在副本上，不要改检出的源码）
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| 连过加密网络后能连开放网络 | `10-open-after-wpa.patch` | |
+| 企业网络登录 | `20-login.patch`、`PadWifiLogin.h` | WPA/WPA2 的 802.1X，由系统的 `eapolclient` 登录 |
+| 省电 | `30-power-save.patch` | **未上机。** 十分钟内断线三次就自己关掉。关：`opd2404-wifi-ps=0` 或 `hw.opd2404_wifi_ps=0` |
+| 链路信息 | `PadWifiOffer.h` | **未上机。** `hw.opd2404_wifi_status` 写路由器提供什么、实际用了什么 |
+| 驱动消息 | `hw.opd2404_wifi_log`、`wifi_record.sh` | 最近 512 条，换网络时也不丢 |

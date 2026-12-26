@@ -158,7 +158,7 @@ int main() {
         assert(allocate(act, g, v, caps, true, true, p));
     }
 
-    // A desktop size other than the panel's (1600x1130, image 104): the scaled desktop takes all four VIGs, so a scaled pointer finds no pipe
+    // A desktop size other than the panel's (1600x1130): the scaled desktop takes all four VIGs, so a scaled pointer finds no pipe
     // and the picture stood still. Shown at its own size it goes to the DMA pipes, wherever it is.
     {
         bool act[4] = {true, true, false, false};

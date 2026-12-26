@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Bounded offline original lifecycle instrument; no desktop claim.
+// Starts the internal display on the IOMobileFramebuffer classes of macOS and the drivers that wait for it.
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>

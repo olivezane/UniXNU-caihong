@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Full SM8650 DPU 10.0 core bring-up from reset/power-collapse without relying
-// on a live UEFI GOP handoff. Matches out/v393-verify/dpu-dump.txt verbatim.
+// on a live UEFI GOP handoff. The values match a register dump of a running display.
 #pragma once
 #include <stdint.h>
 #include "PadDpuDsc.h"
