@@ -1,0 +1,26 @@
+OPD2404: hw.cpufrequency and hw.busfrequency are absent, as on a Mac with Apple silicon.
+
+The release kernel answers ENOENT for them on arm64. This is a development kernel, which answers from gPEClockFrequencyInfo instead, and
+that holds no frequencies here: every value was 0. Programs take a missing value for Apple silicon, but some refuse a processor of 0 Hz.
+After GuangYiDing/OPPO-Pad-Mini-macOS-Release 0042-opd2515-hide-zero-cpu-frequency-sysctls.patch.
+
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -833,7 +833,7 @@
+ (__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, __unused struct sysctl_req *req)
+ {
+ 
+-#if DEBUG || DEVELOPMENT || !defined(__arm64__)
++#if !defined(__arm64__)
+ 	switch (arg2) {
+ 	case HW_LOCAL_FREQUENCY:
+ 		return SYSCTL_RETURN(req, gPEClockFrequencyInfo.bus_frequency_hz);
+@@ -856,7 +856,7 @@
+ (__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, __unused struct sysctl_req *req)
+ {
+ 
+-#if DEBUG || DEVELOPMENT || !defined(__arm64__)
++#if !defined(__arm64__)
+ 	switch (arg2) {
+ 	case HW_LOCAL_FREQUENCY:
+ 		return SYSCTL_RETURN(req, gPEClockFrequencyInfo.cpu_frequency_hz);

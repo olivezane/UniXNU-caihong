@@ -28,6 +28,7 @@
 | --- | --- | --- |
 | Apple 账号和 iCloud | `pad_adt_identity.py`、`private/opd2404-apple-identity.json` | 机型沿用 Mac17,11，每台平板一个固定的序列号和 MLB。ECID 不变，钥匙串和 Wi-Fi 地址因此不变 |
 | 系统名报 `Mac OS X` | `opd2404-os-name-view.patch`、附加包 `coreos/` | 苹果服务器对 `macOS` 返回 503。BuildID 写死为 26C91 的，换版本要改 |
+| 不报处理器频率 | `opd2404-no-cpu-frequency.patch` | 还没上机。`hw.cpufrequency`（连同 `_min`、`_max`）和 `hw.busfrequency` 原来都是 0（2026-12-27 在平板上读到）；苹果芯片的正式版内核没有这几项，现在也回答“没有”。参考项目说有的安装程序见到 0 会拒绝安装，本机没有遇到过。关：从 `patches/xnu/edge-series` 删掉这一行 |
 | 程序用短路径启动 | `opd2404-exec-firmlink-path.patch` | 否则 Firefox 的网页进程读不了自己的文件 |
 | 沙盒里可加载显卡驱动 | `upstream-macos-gpu-bundles-sandbox-map.patch` | 官方补丁，原样。Safari 靠它用上显卡。关：`gpu-bundle-mmap=0`。UniXNU 更新后可删 |
 | 占位服务 | `unixnu-absentd`（`stage_pad_dualmode.py --absentd`） | 让 `mobileactivationd`、`cryptexd` 不再每 10 秒重试。它每次开机的崩溃报告是正常的 |
