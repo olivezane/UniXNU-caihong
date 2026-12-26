@@ -1,0 +1,333 @@
+--- a/include/QcomIrisSession.h
++++ b/include/QcomIrisSession.h
+@@ -64,6 +64,7 @@
+     uint32_t hfi_flags;              /* HFI_BUF_FW_FLAG_* */
+     uint32_t picture_type;           /* HFI_GEN2_PICTURE_* (0 when the firmware sent none) */
+     bool error, last, keyframe;
++    bool drained;                    /* last, and of a drain; the last before a change of the stream's settings (PSC_LAST) is not */
+ };
+ /* What a settings change says about the stream (iris_hfi_gen2_read_input_subcr_params). */
+ struct qcom_iris_stream_info {
+@@ -93,6 +94,8 @@
+     void (*output_done)(void *context, struct qcom_iris_session *, const struct qcom_iris_frame *);
+     void (*settings_change)(void *context, struct qcom_iris_session *, const struct qcom_iris_stream_info *);
+     void (*failed)(void *context, struct qcom_iris_session *, uint32_t hfi_error);
++    /* The last flag without a buffer: of a drain, or before a change of the stream's settings. */
++    void (*last_passed)(void *context, struct qcom_iris_session *, bool drained);
+ };
+ 
+ struct qcom_iris_cap_value {
+--- a/kernel/IrisMedia.cpp
++++ b/kernel/IrisMedia.cpp
+@@ -25,8 +25,8 @@
+ namespace {
+ enum : uint32_t {
+     IocGFmt = 4, IocSFmt = 5, IocReqbufs = 8, IocQuerybuf = 9, IocQbuf = 15, IocStreamon = 18, IocStreamoff = 19, IocGCtrl = 27,
+-    IocSCtrl = 28, IocEnumFramesizes = 74, IocEncoderCmd = 77, IocSubscribeEvent = 90, IocDecoderCmd = 96,
+-    TypeCaptureMplane = 9, TypeOutputMplane = 10, MemoryUserPtr = 2,
++    IocSCtrl = 28, IocEnumFramesizes = 74, IocEncoderCmd = 77, IocSubscribeEvent = 90, IocGSelection = 94, IocDecoderCmd = 96,
++    TypeCapture = 1, TypeCaptureMplane = 9, TypeOutputMplane = 10, MemoryUserPtr = 2, SelectionCompose = 0x0100,
+     EventEos = 2, EventSourceChange = 5,
+     BufFlagKeyframe = 0x8, BufFlagError = 0x40, BufFlagLast = 0x00100000,
+     CidMinBuffersForCapture = 0x00980927, CidDisplayDelay = 0x00990b8d, CidDisplayDelayEnable = 0x00990b8e,
+@@ -84,7 +84,9 @@
+     uint32_t width, height, inSize, outSize, encStride, encScanline;
+     bool encTenBit;
+     bool inputOn, outputOn, haveInfo, draining, sourceChange, eos;
+-    struct qcom_iris_stream_info info;
++    bool outputStopping;         /* CAPTURE is being stopped: what comes back is nobody's any more */
++    struct qcom_iris_stream_info info;   /* the stream's newest settings: after a source change ahead of the pictures still to come out */
++    uint32_t captureBytes;       /* a decoder's CAPTURE buffer, as REQBUFS found it: kept till the next, whatever info says since */
+     uint32_t inCount, outCount;
+     Slot in[MaxInputs], out[MaxCaptures];
+ };
+@@ -184,19 +186,27 @@
+     if (f->index >= m->outCount) return;
+     Slot &slot = m->out[f->index];
+     slot.queued = false;
++    if (m->outputStopping) return;
+     uint32_t flags = 0;
+     if (f->error) flags |= BufFlagError;
+     if (f->keyframe) flags |= BufFlagKeyframe;
+     if (f->last) flags |= BufFlagLast;
+     if (f->data_size) iris_media_stats[11] = iris_media_stats[11] + 1;
+     if (f->error) iris_media_stats[12] = iris_media_stats[12] + 1;
+-    if (f->last && m->draining) {
++    /* The last picture before a change of the stream's settings ends no drain: one asked for meanwhile goes on behind the change. */
++    if (f->drained && m->draining) {
+         m->draining = false;
+         m->eos = true;
+     }
+     noteBuffer(m, TypeCaptureMplane, f->index, slot, f->data_size, flags, f->timestamp);
+     if (f->last && m->eos) { m->eos = false; noteEvent(m, EvtEvent, EventEos); }
+ }
++/* The last flag without a buffer: EOS says it, for a drain and for a change (as msm_video.ko, msm_vidc_process_psc_last_flag). */
++void lastPassed(void *, struct qcom_iris_session *is, bool drained) {
++    Media *m = ofIris(is);
++    if (drained) m->draining = false;
++    noteEvent(m, EvtEvent, EventEos);
++}
+ void settingsChange(void *, struct qcom_iris_session *is, const struct qcom_iris_stream_info *info) {
+     Media *m = ofIris(is);
+     m->info = *info;
+@@ -249,6 +259,7 @@
+     m->ops.context = m;
+     m->ops.send = opSend; m->ops.allocate = opAllocate; m->ops.release = opRelease; m->ops.wait = opWait; m->ops.signal = opSignal;
+     m->ops.input_done = inputDone; m->ops.output_done = outputDone; m->ops.settings_change = settingsChange; m->ops.failed = sessionFailed;
++    m->ops.last_passed = lastPassed;
+     qcom_iris_session_init(&m->iris, &m->ops, &core->header_id, &core->packet_id, qcom_iris_core_session_id(core), m->encoder, m->codec,
+                            core->num_vpp_pipe);
+     if (qcom_iris_core_add_session(core, &m->iris)) return Ebusy;
+@@ -428,6 +439,7 @@
+         if (!m->encoder && count && count < m->info.output_min_count) count = m->info.output_min_count;
+         if (count > MaxCaptures) count = MaxCaptures;
+         m->outCount = count;
++        if (!m->encoder) m->captureBytes = count ? outputBytes(m) : 0;
+     }
+     request[0] = count;
+     return 0;
+@@ -438,7 +450,20 @@
+     if (b->index >= (input ? m->inCount : m->outCount)) return Einval;
+     b->memory = MemoryUserPtr;
+     b->length = 1;
+-    b->plane.length = input ? m->inSize : m->encoder ? m->outSize : outputBytes(m);
++    b->plane.length = input ? m->inSize : m->encoder ? m->outSize : m->captureBytes;
++    return 0;
++}
++/* struct v4l2_selection: type, target, flags, then left, top, width, height. The part of a decoded buffer that is the picture, as
++ * mainline's iris_g_selection gives it: the coded size less the stream's crop. */
++int getSelection(Media *m, uint32_t *selection) {
++    if (m->encoder || !m->haveInfo || selection[0] != TypeCapture || selection[1] != SelectionCompose) return Einval;
++    const struct qcom_iris_stream_info &i = m->info;
++    const bool inside = i.crop_width && i.crop_height && i.crop_width <= i.coded_width && i.crop_height <= i.coded_height &&
++                        i.crop_left <= i.coded_width - i.crop_width && i.crop_top <= i.coded_height - i.crop_height;
++    selection[3] = inside ? i.crop_left : 0;
++    selection[4] = inside ? i.crop_top : 0;
++    selection[5] = inside ? i.crop_width : i.coded_width;
++    selection[6] = inside ? i.crop_height : i.coded_height;
+     return 0;
+ }
+ int streamOn(Media *m, uint32_t type) {
+@@ -471,12 +496,14 @@
+     const bool input = type == TypeOutputMplane;
+     if (!input && type != TypeCaptureMplane) return Einval;
+     bool &on = input ? m->inputOn : m->outputOn;
++    m->outputStopping = !input;
+     if (on && m->opened && qcom_iris_session_stop(&m->iris, input)) m->failed = true;
++    m->outputStopping = false;
+     on = false;
+     Slot *slots = input ? m->in : m->out;
+     const unsigned count = input ? m->inCount : m->outCount;
+     for (unsigned i = 0; i < count; ++i) { slots[i].queued = false; slots[i].held = false; }   /* the firmware gave every buffer of the port back */
+-    if (!input) m->draining = false;
++    if (!input && !(m->iris.sub_state & QcomIrisSubDrc)) m->draining = false;   /* in a change the drain goes on after it */
+     return 0;
+ }
+ int encoderCommand(Media *m, const uint32_t *cmd) {
+@@ -715,6 +742,7 @@
+     case IocQuerybuf: r = size >= sizeof(V4l2Buffer) ? queryBuffer(m, static_cast<V4l2Buffer *>(payload)) : Einval; break;
+     case IocStreamon: r = size >= 4 ? streamOn(m, *static_cast<uint32_t *>(payload)) : Einval; break;
+     case IocStreamoff: r = size >= 4 ? streamOff(m, *static_cast<uint32_t *>(payload)) : Einval; break;
++    case IocGSelection: r = size >= 64 ? getSelection(m, static_cast<uint32_t *>(payload)) : Einval; break;
+     case IocGCtrl: r = size >= 8 ? getControl(m, static_cast<uint32_t *>(payload)) : Einval; break;
+     case IocSCtrl: r = size >= 8 ? setControl(m, static_cast<uint32_t *>(payload)) : Einval; break;
+     case IocEnumFramesizes: r = size >= 44 ? enumFramesizes(static_cast<uint32_t *>(payload)) : Einval; break;
+@@ -756,7 +784,7 @@
+     else {
+         const bool input = b->type == TypeOutputMplane;
+         const unsigned count = input ? m->inCount : b->type == TypeCaptureMplane ? m->outCount : 0;
+-        const uint32_t need = input ? m->inSize : m->encoder ? m->outSize : m->haveInfo ? outputBytes(m) : 0;
++        const uint32_t need = input ? m->inSize : m->encoder ? m->outSize : m->captureBytes;
+         if (b->index >= count || !need || b->plane.length < need || memLen < need) r = Einval;
+         else {
+             Slot &slot = (input ? m->in : m->out)[b->index];
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -51,6 +51,7 @@
+ #include "IrisMedia.h"
+ #include "VtInterlace.h"
+ #include "VtPieces.h"
++#include "VtStreamSize.h"
+ #include <pexpert/pexpert.h>
+ 
+ using namespace vtwire;
+@@ -104,7 +105,8 @@
+ enum : uint32_t {
+     IocGFmt = 4, IocSFmt = 5, IocReqbufs = 8, IocQuerybuf = 9, IocQbuf = 15, IocStreamon = 18, IocStreamoff = 19, IocGCtrl = 27,
+     IocSCtrl = 28,
+-    IocSubscribeEvent = 90, IocDecoderCmd = 96, IocEnumFramesizes = 74,
++    IocSubscribeEvent = 90, IocGSelection = 94, IocDecoderCmd = 96, IocEnumFramesizes = 74,
++    TypeCapture = 1, SelectionCompose = 0x0100,
+     TypeCaptureMplane = 9, TypeOutputMplane = 10, MemoryMmap = 1, MemoryUserPtr = 2,
+     EventEos = 2, EventSourceChange = 5,
+     BufFlagLast = 0x00100000, BufFlagError = 0x40,
+@@ -382,6 +384,7 @@
+     // after): Dpba asks for ExtendedPixelsBottom up to the padded height.
+     bool direct = false;
+     uint32_t extendBottom = 0;   // the ExtendedPixelsBottom the last Dpba asked for
++    bool streamChange = false;   // the stream changed its settings; the pictures from before are still coming out (the worker's)
+ 
+     IOLock *lock = nullptr;
+     // Frames given (dfrm) and not yet in an OUTPUT buffer: Annex B, IOMalloc'd.
+@@ -927,7 +930,22 @@
+ }
+ 
+ // --- The worker: the device's events ---------------------------------------------------------------------------------------
+-bool setUpCapture(Session *s) {
++// The guest's pixel buffers for what the device has just said of the stream: asked for again (Dpba) where the size or the format is
++// not the one asked for last. `change`: inside the stream.
++void followStream(Session *s, bool change) {
++    uint32_t selection[16] = {TypeCapture, SelectionCompose};   // struct v4l2_selection; the picture's part of the buffer
++    const int r = ioctl(s, IocGSelection, selection, sizeof selection, sizeof selection);
++    if (r) failed(102, r);
++    const uint32_t width = s->width, height = s->height;
++    bool again = !r && takeStreamSize(selection[5], selection[6], change, s->width, s->height);
++    if (change && s->tenBit != s->captureP010) { s->tenBit = s->captureP010; again = true; }
++    if (!again) return;
++    s->extendBottom = directLayout() && s->captureHeight > s->height ? s->captureHeight - s->height : 0;
++    IOLog("vt %u pixel buffers again: %ux%u, not %ux%u\n", s->v4l2, s->width, s->height, width, height);
++    pixelBufferAttributes(s);
++}
++
++bool setUpCapture(Session *s, bool change = false) {
+     V4l2Format f = {};
+     f.type = TypeCaptureMplane;
+     int r = ioctl(s, IocGFmt, &f, sizeof f, sizeof f);
+@@ -936,6 +954,7 @@
+     s->captureHeight = f.height;
+     s->captureStride = f.planes[0].bytesperline ? f.planes[0].bytesperline : f.width;
+     s->captureP010 = f.pixelformat == cc("010P");   // V4L2_PIX_FMT_P010
++    followStream(s, change);
+     uint32_t control[2] = {CidMinBuffersForCapture, 0};
+     unsigned count = ioctl(s, IocGCtrl, control, sizeof control, sizeof control) ? 8 : control[1] + 2;
+     if (count > MaxCaptureBuffers) count = MaxCaptureBuffers;
+@@ -962,6 +981,34 @@
+     return true;
+ }
+ 
++// The stream changed its settings inside it (VP9 and AV1 streams do without a word of the container's) and every picture from before
++// is out: CAPTURE stopped, its buffers given back, and set up again for what follows, which starts the device's input again too. The
++// steps are V4L2's for a stateful decoder ("Dynamic Resolution Change": STREAMOFF, REQBUFS 0, the capture setup). VideoToolbox's
++// session stays the same one and gets the new pixel buffer attributes. A device that does not take them loses its session, as after
++// an error: a new one at the next sync sample. From GuangYiDing/OPPO-Pad-Mini-macOS-Release at 55fb074.
++void changeCapture(Session *s) {
++    s->streamChange = false;
++    uint32_t type = TypeCaptureMplane;
++    int r = ioctl(s, IocStreamoff, &type, 4, 0);
++    if (r) failed(103, r);
++    s->captureStreaming = false;
++    uint32_t none[5] = {0, TypeCaptureMplane, MemoryUserPtr, 0, 0};
++    if (!r && (r = ioctl(s, IocReqbufs, none, sizeof none, sizeof none))) failed(104, r);
++    if (s->direct) giveSurfacesBack(s);
++    for (Mapped &m : s->capture) unmapBuffer(s, m);
++    s->direct = false;
++    s->captureCount = 0;
++    // The new pool's surfaces may have the old ones' IDs.
++    IOLockLock(s->surfaceLock);
++    s->knownCount = s->knownNext = 0;
++    IOLockUnlock(s->surfaceLock);
++    if (!r && setUpCapture(s, true)) return;
++    failed(105, r);
++    IOLockLock(s->lock);
++    s->evict = true;
++    IOLockUnlock(s->lock);
++}
++
+ void copyFrame(Session *s, const Mapped &from, const SurfaceView &to) {
+     // Wired and mapped for this frame only: the pool frees a surface it no longer needs, and one the kernel still wired (kept
+     // from frame to frame) took the player down when it did.
+@@ -1569,17 +1616,9 @@
+         const Event e = s->events[s->eventTail++ % 64];
+         IOLockUnlock(s->lock);
+         if (e.kind == MediaEvtEvent && e.type == EventSourceChange) {
+-            if (s->captureStreaming) {
+-                // Dynamic Resolution Change (DRC): tear down old CAPTURE queue & buffers, then re-query G_FMT & STREAMON.
+-                uint32_t type = TypeCaptureMplane;
+-                (void)ioctl(s, IocStreamoff, &type, 4, 0);
+-                if (s->direct) giveSurfacesBack(s);
+-                for (unsigned i = 0; i < s->captureCount; ++i) unmapBuffer(s, s->capture[i]);
+-                s->captureStreaming = false;
+-                s->captureCount = 0;
+-                s->direct = false;
+-            }
+-            setUpCapture(s);
++            // Inside the stream: the pictures from before come out first, the last one says so.
++            if (s->captureStreaming) s->streamChange = true;
++            else setUpCapture(s);
+         } else if (e.kind == MediaEvtDqbuf && e.type == TypeOutputMplane && e.index < OutputBuffers) {
+             IOLockLock(s->lock);
+             s->output[e.index].queued = false;
+@@ -1601,9 +1640,12 @@
+                 if (s->pendingFrames) --s->pendingFrames;
+                 IOLockUnlock(s->lock);
+             }
+-            if (e.flags & BufFlagLast) endDrain(s);
++            const bool change = (e.flags & BufFlagLast) && s->streamChange;
++            if ((e.flags & BufFlagLast) && !change) endDrain(s);
+             if (handedOver) dropSurface(s->capture[e.index]);
+-            if (!s->direct) {
++            if (change) {
++                changeCapture(s);
++            } else if (!s->direct) {
+                 requeueCapture(s, e.index);
+             } else {
+                 // Every slot without a surface (this one, or one an earlier Dbuf failed for) takes one and goes back.
+@@ -1614,7 +1656,8 @@
+                 }
+             }
+         } else if (e.kind == MediaEvtEvent && e.type == EventEos) {
+-            endDrain(s);
++            if (s->streamChange) changeCapture(s);   // the last flag without a buffer
++            else endDrain(s);
+         } else if (e.kind == MediaEvtError) {
+             // The device session is gone (the firmware failed it): let it go as when evicted, a new one at the next sync.
+             failed(70, 0);
+@@ -2734,7 +2777,7 @@
+         unregisterSession(s);
+         iris_media_close(s->device, s->v4l2);
+     }
+-    s->open = s->outputStreaming = s->captureStreaming = s->fast = s->direct = false;
++    s->open = s->outputStreaming = s->captureStreaming = s->fast = s->direct = s->streamChange = false;
+     s->captureCount = 0;
+     forgetGuestSurfaces(s);
+ }
+--- a/src/IrisSession.c
++++ b/src/IrisSession.c
+@@ -1096,6 +1096,7 @@
+     f->error = s->frame_info.data_corrupt || s->frame_info.overflow;
+     f->keyframe = !(s->frame_info.picture_type & HFI_GEN2_PICTURE_NOSHOW) && (s->frame_info.picture_type & keyframe);
+     f->last = (hfi_flags & (HFI_BUF_FW_FLAG_LAST | HFI_BUF_FW_FLAG_PSC_LAST)) != 0;
++    f->drained = (hfi_flags & HFI_BUF_FW_FLAG_LAST) != 0;
+ }
+ 
+ static void handle_buffer(struct qcom_iris_session *s, const struct qcom_iris_hfi_packet *p)
+@@ -1134,7 +1135,8 @@
+                 change_sub_state(s, 0, QcomIrisSubDrcLast | QcomIrisSubOutputPause);
+         }
+         frame_flags(s, b->flags, &f);
+-        if (!f.data_size && s->state == QcomIrisStreaming && !(b->flags & HFI_BUF_FW_FLAG_LAST) &&
++        /* an empty buffer that only carries a last flag, a drain's or a change's, is no failed picture (msm_video.ko, handle_output_buffer) */
++        if (!f.data_size && s->state == QcomIrisStreaming && !f.last &&
+             !(s->frame_info.picture_type & HFI_GEN2_PICTURE_NOSHOW) && !s->frame_info.no_output &&
+             s->codec != QcomIrisCodecAv1) f.error = true;
+         if (s->ops->output_done) s->ops->output_done(s->ops->context, s, &f);
+@@ -1280,13 +1282,17 @@
+     case HFI_INFO_DATA_CORRUPT: s->frame_info.data_corrupt = true; break;
+     case HFI_INFO_BUFFER_OVERFLOW: s->frame_info.overflow = true; break;
+     case HFI_INFO_HFI_FLAG_DRAIN_LAST:
+-        if (!(s->sub_state & QcomIrisSubDrainLast) && (s->sub_state & QcomIrisSubDrain))
++        if (!(s->sub_state & QcomIrisSubDrainLast) && (s->sub_state & QcomIrisSubDrain)) {
+             change_sub_state(s, 0, QcomIrisSubDrainLast | QcomIrisSubOutputPause);
++            if (s->ops->last_passed) s->ops->last_passed(s->ops->context, s, true);
++        }
+         break;
+     case HFI_INFO_HFI_FLAG_PSC_LAST:
+         if (!(s->sub_state & QcomIrisSubDrcLast) && (s->sub_state & QcomIrisSubDrc) && (s->sub_state & QcomIrisSubInputPause) &&
+-            !(s->sub_state & QcomIrisSubFirstIpsc))
++            !(s->sub_state & QcomIrisSubFirstIpsc)) {
+             change_sub_state(s, 0, QcomIrisSubDrcLast | QcomIrisSubOutputPause);
++            if (s->ops->last_passed) s->ops->last_passed(s->ops->context, s, false);
++        }
+         break;
+     default: break;
+     }
