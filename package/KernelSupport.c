@@ -148,6 +148,9 @@ extern unsigned opd2404_ufs_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_ufs_wb_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_ufs_mcq_report(char *, size_t) __attribute__((weak_import));
 extern int opd2404_ufs_mcq_trigger(int) __attribute__((weak_import));
+extern unsigned opd2404_ufs_reset_report(char *, size_t) __attribute__((weak_import));
+extern int opd2404_ufs_reset_trigger(int) __attribute__((weak_import));
+extern int opd2404_ufs_reset_enabled(void) __attribute__((weak_import));
 extern unsigned opd2404_ufs_ice_report(char *, size_t) __attribute__((weak_import));
 extern int opd2404_ufs_ice_trigger(int) __attribute__((weak_import));
 
@@ -831,6 +834,30 @@ pad_ufs_mcq_enable SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_ufs_mcq_enable, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, pad_ufs_mcq_enable, "I", "OPD2404 UFS 4.0 MCQ live activation trigger (root only)");
+
+static int
+pad_ufs_reset SYSCTL_HANDLER_ARGS
+{
+    if (!opd2404_ufs_reset_report) return ENODEV;
+    char buf[1280];
+    unsigned len = opd2404_ufs_reset_report(buf, sizeof(buf));
+    return SYSCTL_OUT(req, buf, len + 1);
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_ufs_reset, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, pad_ufs_reset, "A", "OPD2404 UFS controller reset: state, last reset and the saved link settings");
+
+static int
+pad_ufs_reset_control SYSCTL_HANDLER_ARGS
+{
+    if (!opd2404_ufs_reset_trigger || !opd2404_ufs_reset_enabled) return ENODEV;
+    int mode = opd2404_ufs_reset_enabled();
+    int error = sysctl_handle_int(oidp, &mode, 0, req);
+    if (error || !req->newptr) return error;
+    if (proc_suser(current_proc()) != 0) return EPERM;
+    return opd2404_ufs_reset_trigger(mode);
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_ufs_reset_control, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, pad_ufs_reset_control, "I", "OPD2404 UFS controller reset (root only): 0/1 = off/on, 2 = now, 3 = now with the storage device");
 
 static int
 pad_ufs_ice_test SYSCTL_HANDLER_ARGS

@@ -128,6 +128,7 @@ static unsigned padMcqDrainCq (PadMcqHwQueue &hwq, bool fromIrq)
         continue;
       }
       const unsigned s = static_cast<unsigned> (slotIdx);
+      if (gSlotOpcode[s] == 0x2aU) gPadUnsaved.wrote ();   // before anybody can hear of it
       __atomic_store_n (&gPadMcq.slotOcs[s], ocs, __ATOMIC_RELEASE);
       __atomic_and_fetch (&gPadMcq.activeMask, ~(1U << s), __ATOMIC_RELEASE);
       __atomic_and_fetch (&gOutstanding, ~gSlotGeom[s].bit, __ATOMIC_RELEASE);
@@ -153,6 +154,8 @@ static unsigned padMcqDrainCq (PadMcqHwQueue &hwq, bool fromIrq)
 static void padMcqPollAllCqs (void)
 {
   if (!padMcqActive ()) return;
+  PadUfsRegsGate gate (kPadGateShared);
+  if (!gate.open) return;
   __atomic_fetch_add (&gPadMcq.totalPolls, 1, __ATOMIC_RELAXED);
   for (unsigned i = 0; i < kPadMcqQueues; ++i) {
     (void) padMcqDrainCq (gPadMcq.q[i], false);
@@ -166,7 +169,8 @@ extern "C" uint32_t padMcqPollSlot (unsigned slotIdx)
   if (!(__atomic_load_n (&gPadMcq.activeMask, __ATOMIC_ACQUIRE) & (1U << slotIdx))) return 0;
   // In panic or polling mode, actively drain our queue's CQ; in IRQ mode just re-read activeMask.
   if (!hostInterruptMode ()) {
-    (void) padMcqDrainCq (gPadMcq.q[slotIdx & (kPadMcqQueues - 1U)], false);
+    PadUfsRegsGate gate (kPadGateShared);
+    if (gate.open) (void) padMcqDrainCq (gPadMcq.q[slotIdx & (kPadMcqQueues - 1U)], false);
   }
   return (__atomic_load_n (&gPadMcq.activeMask, __ATOMIC_ACQUIRE) & (1U << slotIdx)) ? 1U : 0U;
 }
@@ -228,6 +232,38 @@ extern "C" bool padMcqInterrupt (void)
   __asm__ volatile ("dsb sy" ::: "memory");
   padUfsAsyncIrqFlushWake ();
   return true;
+}
+
+// The registers of all queues, from the empty rings in gPadMcq. Also after a reset (PadUfsRecover.inc).
+static void padMcqProgram (void)
+{
+  // 1. Enable MCQ_MODE_SELECT in REG_UFS_MEM_CFG (0x300) first.
+  hostWrite (0x300, read32 (gHost.hc, 0x300) | 1U);
+
+  // 2. Program all 4 SQ/CQ pairs (SQLBA/SQUBA/SQDAO/SQISAO/CQLBA/CQUBA/CQDAO/CQISAO/CQIE/CQATTR/SQATTR).
+  const uint32_t qsize = kPadMcqDepth * 8U - 1U;
+  for (unsigned i = 0; i < kPadMcqQueues; ++i) {
+    PadMcqHwQueue &hwq = gPadMcq.q[i];
+    write32 (hwq.cfgBase, 0x04, static_cast<uint32_t> (hwq.sqPhys));
+    write32 (hwq.cfgBase, 0x08, static_cast<uint32_t> (hwq.sqPhys >> 32));
+    write32 (hwq.cfgBase, 0x0c, kPadMcqOprBaseOff + 0x00U + i * kPadMcqOprStride);
+    write32 (hwq.cfgBase, 0x10, kPadMcqOprBaseOff + 0x40U + i * kPadMcqOprStride);
+    write32 (hwq.cfgBase, 0x24, static_cast<uint32_t> (hwq.cqPhys));
+    write32 (hwq.cfgBase, 0x28, static_cast<uint32_t> (hwq.cqPhys >> 32));
+    write32 (hwq.cfgBase, 0x2c, kPadMcqOprBaseOff + 0x80U + i * kPadMcqOprStride);
+    write32 (hwq.cfgBase, 0x30, kPadMcqOprBaseOff + 0xc0U + i * kPadMcqOprStride);
+    write32 (hwq.cqisBase, 0x00, 0xffffffffU); // Clear stale CQIS
+    write32 (hwq.cqisBase, 0x04, 1U);          // Enable CQ Tail Entry Push IRQ
+    write32 (hwq.cfgBase, 0x20, (1U << 31) | qsize);                // CQATTR: enable CQ
+    write32 (hwq.cfgBase, 0x00, (1U << 31) | (i << 16) | qsize);    // SQATTR: enable SQ -> CQ i
+    __asm__ volatile ("dsb sy" ::: "memory");
+  }
+
+  // 3. Configure MAC = 31 (32 active commands) in REG_UFS_MCQ_CFG (0x380).
+  uint32_t mcqCfgReg = read32 (gHost.hc, 0x380);
+  mcqCfgReg &= ~(0x1ffU << 8);
+  mcqCfgReg |= (31U << 8);
+  hostWrite (0x380, mcqCfgReg);
 }
 
 static void padUfsMcqInit (void)
@@ -324,34 +360,8 @@ static void padUfsMcqInit (void)
   }
 
   // Follow Linux ufshcd.c exact first-enable order:
-  // 1. Enable MCQ_MODE_SELECT in REG_UFS_MEM_CFG (0x300) first.
   const uint32_t memCfgBefore = read32 (gHost.hc, 0x300);
-  hostWrite (0x300, memCfgBefore | 1U);
-
-  // 2. Program all 4 SQ/CQ pairs (SQLBA/SQUBA/SQDAO/SQISAO/CQLBA/CQUBA/CQDAO/CQISAO/CQIE/CQATTR/SQATTR).
-  const uint32_t qsize = kPadMcqDepth * 8U - 1U;
-  for (unsigned i = 0; i < kPadMcqQueues; ++i) {
-    PadMcqHwQueue &hwq = gPadMcq.q[i];
-    write32 (hwq.cfgBase, 0x04, static_cast<uint32_t> (hwq.sqPhys));
-    write32 (hwq.cfgBase, 0x08, static_cast<uint32_t> (hwq.sqPhys >> 32));
-    write32 (hwq.cfgBase, 0x0c, kPadMcqOprBaseOff + 0x00U + i * kPadMcqOprStride);
-    write32 (hwq.cfgBase, 0x10, kPadMcqOprBaseOff + 0x40U + i * kPadMcqOprStride);
-    write32 (hwq.cfgBase, 0x24, static_cast<uint32_t> (hwq.cqPhys));
-    write32 (hwq.cfgBase, 0x28, static_cast<uint32_t> (hwq.cqPhys >> 32));
-    write32 (hwq.cfgBase, 0x2c, kPadMcqOprBaseOff + 0x80U + i * kPadMcqOprStride);
-    write32 (hwq.cfgBase, 0x30, kPadMcqOprBaseOff + 0xc0U + i * kPadMcqOprStride);
-    write32 (hwq.cqisBase, 0x00, 0xffffffffU); // Clear stale CQIS
-    write32 (hwq.cqisBase, 0x04, 1U);          // Enable CQ Tail Entry Push IRQ
-    write32 (hwq.cfgBase, 0x20, (1U << 31) | qsize);                // CQATTR: enable CQ
-    write32 (hwq.cfgBase, 0x00, (1U << 31) | (i << 16) | qsize);    // SQATTR: enable SQ -> CQ i
-    __asm__ volatile ("dsb sy" ::: "memory");
-  }
-
-  // 3. Configure MAC = 31 (32 active commands) in REG_UFS_MCQ_CFG (0x380).
-  uint32_t mcqCfgReg = read32 (gHost.hc, 0x380);
-  mcqCfgReg &= ~(0x1ffU << 8);
-  mcqCfgReg |= (31U << 8);
-  hostWrite (0x380, mcqCfgReg);
+  padMcqProgram ();
 
   // 4. Arm gPadMcq.active BEFORE unmasking IE bit 20 so no MCQ IRQ can land in legacy handler.
   __atomic_store_n (&gPadMcq.active, true, __ATOMIC_RELEASE);
@@ -434,6 +444,8 @@ extern "C" int opd2404_ufs_mcq_trigger (int mode)
 extern "C" unsigned opd2404_ufs_mcq_report (char *out, size_t size)
 {
   if (!out || !size) return 0;
+  PadUfsRegsGate gate (kPadGateShared);
+  if (!gate.open) return 0;
   const uint32_t mcfg = gHost.hc ? read32 (gHost.hc, 0x300) : 0;
   const uint32_t mcqCfg = gHost.hc ? read32 (gHost.hc, 0x380) : 0;
   const uint32_t ie = gHost.hc ? read32 (gHost.hc, 0x24) : 0;

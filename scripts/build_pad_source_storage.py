@@ -367,10 +367,59 @@ if direct_ufs:
         "  IODelay (attempt < 4 ? 50U << attempt : 1000U);\n":
             "  if (const unsigned us = PadUfsRetry::pauseUs (scsi, attempt)) IODelay (us);\n",
     }
+    # A reset of the controller keeps other users of its registers out, and the commands that it forgot are sent again (PadUfsRecover.inc).
+    poison = ("gHost.poisoned = true;\n", "gHost.ready = false;\n")
+    commands_changes |= {
+        "uint32_t interrupt () { return read32 (gHost.hc, 0x20); }":
+            "uint32_t interrupt () { PadUfsRegsGate gate (slot.index); return gate.open ? read32 (gHost.hc, 0x20) : 0U; }",
+        "  bool expired () { return mach_absolute_time () >= deadline; }":
+            "  bool expired () { return (__atomic_load_n (&gPadLostMask, __ATOMIC_ACQUIRE) >> slot.index & 1U) || mach_absolute_time () >= deadline; }",
+        "  if (gHost.poisoned) return kIOReturnNotReady;\n":
+            "  PadUfsIssueGate gate (slot.index);\n"
+            "  if (!gate.open || gHost.poisoned) return kIOReturnNotReady;\n",
+        "  if (gHost.poisoned) return false;\n":
+            "  PadUfsIssueGate gate (slot.index);\n"
+            "  if (!gate.open || gHost.poisoned) return false;\n",
+        "  UfsTransferPoll state;\n  UfsTransferEnd end = pollUfsTransfer (port, state);\n":
+            "  UfsTransferPoll state;\n  UfsTransferEnd end = pollUfsTransfer (port, state);\n"
+            "  while (end != UfsTransferEnd::Completed) {\n"
+            "    const int recovered = padUfsRecover (slot.index);\n"
+            "    if (recovered < 0) return kIOReturnTimeout;\n"
+            "    if (recovered == 2) return kIOReturnAborted;\n"
+            "    if (!recovered) break;\n"
+            "    state = {};\n"
+            "    end = pollUfsTransfer (port, state);\n"
+            "  }\n",
+        "  IOReturn status = hostAwait (slot, dataBytes, deadline, &ocs, buffer, direction);\n"
+        "  if (status != kIOReturnSuccess) return status;\n":
+            "  IOReturn status = hostAwait (slot, dataBytes, deadline, &ocs, buffer, direction);\n"
+            "  if (status == kIOReturnAborted) {\n"
+            "    *scsiStatus = PadUfsRetry::Lost;\n"
+            "    return kIOReturnNotReady;\n"
+            "  }\n"
+            "  if (status != kIOReturnSuccess) return status;\n",
+        "  uint32_t ocs = 0xf;\n  return hostIssue (slot, direction ? direction":
+            "  if (cdb[0] == 0x35) gPadFlushMark[slot.index] = gPadUnsaved.mark ();\n"
+            "  uint32_t ocs = 0xf;\n  return hostIssue (slot, direction ? direction",
+        "  IOReturn result = *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;\n":
+            "  IOReturn result = *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;\n"
+            "  if (!*scsiStatus && slot.ucd[16] == 0x35) gPadUnsaved.flushed (gPadFlushMark[slot.index]);\n",
+    }
+    fatal = "  if (read32 (gHost.hc, 0x20) & kUfsFatalStatus) {\n"
+    if commands_source.count(fatal) != 2:
+        raise SystemExit("Review the changed UFS RootCommands at the fatal status")
+    commands_source = commands_source.replace(fatal, "  if ((read32 (gHost.hc, 0x20) & kUfsFatalStatus) && !gate.recover ()) {\n")
     for old, new in commands_changes.items():
         if commands_source.count(old) != 1:
             raise SystemExit(f"Review the changed UFS RootCommands at {old}")
         commands_source = commands_source.replace(old, new)
+    # A command of the reset itself never stops the storage: PadUfsRecover.inc decides that.
+    stops = (f"    {poison[0]}    {poison[1]}", 5), (f"  {poison[1]}  {poison[0]}", 1)
+    for old, times in stops:
+        if commands_source.count(old) != times:
+            raise SystemExit("Review the changed UFS RootCommands at the end of the transport")
+        indent = old[:len(old) - len(old.lstrip())]
+        commands_source = commands_source.replace(old, f"{indent}if (!padUfsResetOwner ()) {{ gHost.poisoned = true; gHost.ready = false; }}\n")
     root_commands.write_text(commands_source)
     driver = ufs_source / "NativeUfs.cpp"
     driver_source = driver.read_text()
@@ -383,7 +432,8 @@ if direct_ufs:
     shutil.copyfile(device / "package/PadA750JobPhases.inc", ufs_source / "PadA750JobPhases.inc")
     shutil.copyfile(device / "package/PadA750BlockCycles.inc", ufs_source / "PadA750BlockCycles.inc")
     shutil.copyfile(device / "package/PadUfsSmmu.h", ufs_source / "PadUfsSmmu.h")
-    shutil.copyfile(device / "package/PadUfsRetry.h", ufs_source / "PadUfsRetry.h")
+    for name in ("PadUfsRetry.h", "PadUfsReset.h", "PadUfsGate.h"):
+        shutil.copyfile(device / "package" / name, ufs_source / name)
     shutil.copyfile(device / "package/PadGunyahWatchdog.h", ufs_source / "PadGunyahWatchdog.h")
     shutil.copyfile(device / "sources/UniXNU-sheng/package/QcomRpmh.h", ufs_source / "QcomRpmh.h")
     shutil.copyfile(device / "sources/UniXNU-sheng/package/GpuPowerBoard.h", ufs_source / "GpuPowerBoard.h")
@@ -502,6 +552,10 @@ if direct_ufs:
             "  if (!inherited) plan = planUfsSmmu (stream, dma, bytes, readSmmu);",
         "  const char *failure = configureUfsSmmu (plan, stream,":
             "  const char *failure = inherited ? nullptr : configureUfsSmmu (plan, stream,",
+        '#include "RootCommands.h"': '#include "PadUfsGate.h"\n#include "RootCommands.h"',
+        "  if (!gHost.ready || !value || gHostPanic) return 0;\n  IOLockLock (gHost.lock);\n":
+            "  if (!gHost.ready || !value || gHostPanic) return 0;\n  IOLockLock (gHost.lock);\n"
+            "  PadUfsRegsGate gate (kPadGateShared);\n  if (!gate.open) { IOLockUnlock (gHost.lock); return 0; }\n",
         "      hostEnableInterrupt ();":
             "      unsigned polling = 0;\n"
             '      PE_parse_boot_argn ("opd2404-ufs-poll", &polling, sizeof (polling));\n'
@@ -593,6 +647,8 @@ if direct_ufs:
             'extern "C" bool padUfsAsyncIrqClaim (unsigned slotIdx, uint32_t entryBit);\n'
             'extern "C" void padUfsAsyncIrqFlushWake (void);\n'
             "static void hostInterrupt (void *)\n{\n"
+            "  PadUfsIrqGate gate;\n"
+            "  if (!gate.open) return;\n"
             "  if (padMcqInterrupt ()) return;",
         "    if (slot < 0) continue;\n"
         "    uint64_t clear = 0;\n"
@@ -659,7 +715,7 @@ if direct_ufs:
             raise SystemExit(f"Review the changed UFS block adapter at {old}")
         driver_source = driver_source.replace(old, new)
     additions = [device / "package" / name for name in
-                 ("PadDpuWbMap.inc", "PadUfsMcq.inc", "PadUfsIce.inc", "DirectUfsData.inc", "PadA750ClockObserve.inc", "PadA750SmmuObserve.inc",
+                 ("PadDpuWbMap.inc", "PadUfsMcq.inc", "PadUfsIce.inc", "DirectUfsData.inc", "PadUfsRecover.inc", "PadA750ClockObserve.inc", "PadA750SmmuObserve.inc",
                   "PadA750GmuClocks.inc", "PadA750GmuDma.inc", "PadA750GmuFirmware.inc",
                   "PadA750GpuDma.inc", "PadA750Scm.inc", "PadA750Cp.inc", "PadA750Zap.inc", "PadA750Bo.inc",
                   "PadA750ClientVm.inc", "PadA750Graphics.inc",

@@ -20,6 +20,7 @@
 | 从原厂全量包解分区并核对哈希 | `scripts/extract_stock_ota.py` | 查原厂做法用，只读全量包，不影响镜像 |
 | 序列号从 `device.json` 读 | `scripts/*.py`（`bound_serial`） | 代替写死的他的序列号 |
 | 存储报 `UNIT ATTENTION` 后重发 | `PadUfsRetry.h`、`DirectUfsData.inc`、`build_pad_source_storage.py` | 镜像正常启动和读写，`attn=0`、`errs=0`；**重发本身没有触发过**，只在电脑上测过。原来只在设备忙时重发，这种提示直接变成读写错误。原厂内核（`boot.img`，6.1.157）的 `scsi_io_completion_action`（0x39e7f4）对不可移除的盘马上重发，照做；次数沿用原有上限 50。错误类型从每条命令自己的回复里取。次数看 `hw.opd2404_ufs_stats` 的 `attn=`。测试 `tests/pad_ufs_retry.cpp`。关：`PadUfsRetry::again` 里去掉 `attention` |
+| 存储控制器不回答时复位再重发 | `PadUfsReset.h`（步骤）、`PadUfsGate.h`（复位时挡住其他人）、`PadUfsRecover.inc`（线程和报告）、`PadUfsMcq.inc`、`DirectUfsData.inc`、`KernelSupport.c`、`build_pad_source_storage.py` | 2026-12-27 已刷入：读写正常、`errs=0`，链路状态读全（`complete=1`、`ready=1`）。机主手动触发过一次只复位控制器：第 1 遍成功，57 毫秒，前后数据校验一致。**重发请求、真的不回答时的自动复位、连存储芯片一起复位还没在平板上试过**，只在电脑上模拟过。原来一个请求 10 秒（写 15 秒）没有回答，整个存储就停到重启。顺序照原厂 `ufs_qcom.ko`（`ufs_qcom_device_reset`、`ufs_qcom_link_startup_notify`、`ufs_qcom_ice_enable`，PHY 表 `phy_cal_table_rate_A_g5`）和原厂内核的 `ufshcd_reset_and_restore`；时钟、通道等设置在开机时从正常工作的链路上读下来，缺一项就不启用。最多试 5 遍，60 秒内最多 3 次，救不回来还是像以前一样停掉。**和原厂不同的一处：**原厂每次都拉存储芯片的复位脚；这里有写完但没 `SYNCHRONIZE CACHE` 的数据时不拉，怕丢掉芯片缓存里的内容。状态看 `hw.opd2404_ufs_reset`。测试 `tests/test_pad_ufs_recover.py`。关：`sysctl hw.opd2404_ufs_reset_control=0`（root，到重启为止）；一直关就去掉 `DirectUfsData.inc` 里的 `padUfsRecoverInit ()` 调用 |
 | 停存储链路 | `PadUfsHibern8.h` | **未上机，默认关。** `deep-sleep=1` 先停链路，`2` 是他的原版，`0` 不用最深待机 |
 
 ## 系统和账号
@@ -28,7 +29,7 @@
 | --- | --- | --- |
 | Apple 账号和 iCloud | `pad_adt_identity.py`、`private/opd2404-apple-identity.json` | 机型沿用 Mac17,11，每台平板一个固定的序列号和 MLB。ECID 不变，钥匙串和 Wi-Fi 地址因此不变 |
 | 系统名报 `Mac OS X` | `opd2404-os-name-view.patch`、附加包 `coreos/` | 苹果服务器对 `macOS` 返回 503。BuildID 写死为 26C91 的，换版本要改 |
-| 不报处理器频率 | `opd2404-no-cpu-frequency.patch` | 还没上机。`hw.cpufrequency`（连同 `_min`、`_max`）和 `hw.busfrequency` 原来都是 0（2026-12-27 在平板上读到）；苹果芯片的正式版内核没有这几项，现在也回答“没有”。参考项目说有的安装程序见到 0 会拒绝安装，本机没有遇到过。关：从 `patches/xnu/edge-series` 删掉这一行 |
+| 不报处理器频率 | `opd2404-no-cpu-frequency.patch` | 2026-12-27 已刷入，核对过：内核对 `hw.cpufrequency` 和 `hw.busfrequency` 回答“没有”（errno 2）。`hw.cpufrequency`（连同 `_min`、`_max`）和 `hw.busfrequency` 原来都是 0（2026-12-27 在平板上读到）；苹果芯片的正式版内核没有这几项，现在也这样回答。参考项目说有的安装程序见到 0 会拒绝安装，本机没有遇到过。关：从 `patches/xnu/edge-series` 删掉这一行 |
 | 程序用短路径启动 | `opd2404-exec-firmlink-path.patch` | 否则 Firefox 的网页进程读不了自己的文件 |
 | 沙盒里可加载显卡驱动 | `upstream-macos-gpu-bundles-sandbox-map.patch` | 官方补丁，原样。Safari 靠它用上显卡。关：`gpu-bundle-mmap=0`。UniXNU 更新后可删 |
 | 占位服务 | `unixnu-absentd`（`stage_pad_dualmode.py --absentd`） | 让 `mobileactivationd`、`cryptexd` 不再每 10 秒重试。它每次开机的崩溃报告是正常的 |

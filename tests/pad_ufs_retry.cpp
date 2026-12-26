@@ -35,6 +35,7 @@ int main()
     // Only with CHECK CONDITION, and not with a response code beside it. Everything else is as before.
     const Response attentionSense(0x70, 6);
     for (uint32_t status : {0x00u, 0x102u, 0x18u, 0xffffu}) assert(withSense(status, attentionSense.b) == status && !again(status));
+    assert(again(Lost) && !pauseUs(Lost, 9));
     assert(sentAgain(0x08, attentionSense) && sentAgain(0x28, attentionSense) && !again(0x02));
     // DirectUfsData.inc tells an UNMAP the device does not know by the low byte.
     assert((withSense(0x02, Response(0x70, 5).b) & 0xff) == 0x02 && withSense(0x02, Response(0x70, 5).b) != 0);
