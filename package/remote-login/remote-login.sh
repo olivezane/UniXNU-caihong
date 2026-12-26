@@ -12,7 +12,7 @@ install -o root -g wheel -m 644 "$here/sshd.conf" "$etc/sshd_config.d/010-unixnu
 install -o root -g wheel -m 644 "$here/authorized_keys" "$etc/unixnu_authorized_keys" || { echo "cannot install the settings"; exit 1; }
 ssh-keygen -A >/dev/null
 settings=$(sshd -T 2>&1)
-for want in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin no' 'allowusers unixnu' \
+for want in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin no' 'allowusers wuming' \
             'authorizedkeysfile /private/etc/ssh/unixnu_authorized_keys'; do
     printf '%s\n' "$settings" | grep -qix "$want" && continue
     echo "not started: the server would not use \"$want\""

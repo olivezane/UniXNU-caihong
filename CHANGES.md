@@ -19,6 +19,7 @@
 | 不因断网重启 | `PadUfsBootTrace.inc`（`resetWithoutWifi`） | 他的版本 60 秒没有 Wi-Fi 就重启平板 |
 | 从原厂全量包解分区并核对哈希 | `scripts/extract_stock_ota.py` | 查原厂做法用，只读全量包，不影响镜像 |
 | 序列号从 `device.json` 读 | `scripts/*.py`（`bound_serial`） | 代替写死的他的序列号 |
+| 存储报 `UNIT ATTENTION` 后重发 | `PadUfsRetry.h`、`DirectUfsData.inc`、`build_pad_source_storage.py` | 镜像正常启动和读写，`attn=0`、`errs=0`；**重发本身没有触发过**，只在电脑上测过。原来只在设备忙时重发，这种提示直接变成读写错误。原厂内核（`boot.img`，6.1.157）的 `scsi_io_completion_action`（0x39e7f4）对不可移除的盘马上重发，照做；次数沿用原有上限 50。错误类型从每条命令自己的回复里取。次数看 `hw.opd2404_ufs_stats` 的 `attn=`。测试 `tests/pad_ufs_retry.cpp`。关：`PadUfsRetry::again` 里去掉 `attention` |
 | 停存储链路 | `PadUfsHibern8.h` | **未上机，默认关。** `deep-sleep=1` 先停链路，`2` 是他的原版，`0` 不用最深待机 |
 
 ## 系统和账号
@@ -32,7 +33,7 @@
 | 占位服务 | `unixnu-absentd`（`stage_pad_dualmode.py --absentd`） | 让 `mobileactivationd`、`cryptexd` 不再每 10 秒重试。它每次开机的崩溃报告是正常的 |
 | 重启原因 | `PadLastReset.inc`、`PadPowerLog.h`、`package/startup/` | `hw.opd2404_last_reset`，每次开机记进 `/private/var/log/unixnu-last-reset.log` |
 | 点一下进 fastboot | `package/fastboot-app/`、`PadFastboot.inc` | 倒计时 5 秒后正常重启。管理员账户即可 |
-| 远程登录 | `package/remote-login/`、`tablet_ssh.sh` | 只认密钥 `.cache/ssh/tablet` |
+| 远程登录 | `package/remote-login/`、`tablet_ssh.sh` | 只认密钥 `.cache/ssh/tablet`，只放行账户 `wuming`。账户名写在 `sshd.conf`、`remote-login.sh`（两处要一起改，否则脚本关掉 SSH）和 `tablet_ssh.sh`。本机已能登录 |
 | 芯片随机数 | `PadRandom.h`、`PadRandom.inc` | 镜像里的种子每次相同，开机时补一次真随机数。`touch-streams` 第 2 扇区确认 256 字节、结果正常。关：`opd2404-random=0` |
 | USB 只读取硬件日志 | `scripts/pad_hardware_log.py`、`scripts/read_hardware_log.py` | 只读 Linux 下按 Data 的范围读取 APFS，取最新一份启动日志。本机实测 `touch-streams` 没有目录，`log-steps` 成功取回日志，读到第 5 分钟 |
 | 硬件日志 | `package/hardware-log/`、`tablet_logs.sh` | `touch-streams` 的数据卷里没找到采样目录。对照版 `log-steps` 在服务启动 75 秒后采样，首轮每项前写标记并请求同步。实测首轮完成，用时 5 秒。还原时撤销首轮标记和延时调整，原为 30 秒 |
@@ -66,6 +67,7 @@
 | 沙盒程序的硬件解码 | `drivers/PadVideoService/`、`opd2404-video-plugin-view.patch` | Firefox、Chromium、App Store 应用。测试 `tablet_sandbox_decode.sh` |
 | 重播和跳转不占内存、不丢帧 | `patches/iris33/opd2404-guest-surfaces.patch` | 测试 `tablet_movie_jump.sh` |
 | 消息竞争、HEVC 能力查询 | `caihong-message-race.patch`、`caihong-decoder-capabilities.patch` | 来自旧移植 |
+| 超过 2 MiB 的视频帧 | `patches/iris33/opd2404-frame-pieces.patch`、`package/iris33/VtPieces.h` | 本机实测：4K HEVC 30 帧（每帧 3.9 到 5.1 MB）反复解码，`bad 0`，`err=0`、`large=0`；没有逐像素比对。VideoToolbox 把大帧拆成几条消息，原来每条都当坏帧拒绝；现在拼好再解码。比解码器输入缓冲区还大的帧报错，不再截断。`VtPieces.h` 和测试来自 GuangYiDing/OPPO-Pad-Mini-macOS-Release（BSD-2-Clause-Patent）。测试 `tests/pad_video_pieces.cpp`。关：从 `build_pad_iris_video.py` 的列表里去掉这个补丁 |
 
 ## 声音和摄像头
 
@@ -100,6 +102,7 @@
 | 没电关机、闲置关屏 | `package/power-guard/` | 睡眠中定时醒来看电量；插着充电器时不自动待机。没电关机还没有验证 |
 | 供电请求用完就释放 | `PadUsbDwc3.cpp`、`PadAudio.cpp` | 否则视频驱动偶尔拿不到供电 |
 | 电池循环次数 | `PadBattery.h`、`PadBattery.cpp`、`PadPmicGlink.cpp` | 本机读数是 0，2026-12-26 用同一条回复里的剩余容量、满充容量、健康度核对过位置（见 `HANDOFF.md`），原厂界面用的也是这个计数。另报 `gauge_left`、`gauge_full`、`gauge_health`、`charger_cycle`。按 `oplus_chg_v2.ko` 的 `oem_read_buffer` 和 `oplus_sm8350_get_batt_cc` 替换最后一次只读查询。无效回复或超时后，下轮起退回属性 15，通道重连前不重试。设 `useLegacyCycles` 初值为 true 可关闭。充电控制不变 |
+| 电池剩余时间 | `PadBattery.h`（`PadBatteryTimes`）、`PadBattery.cpp` | 本机实测：拔电约 70 秒后 `pmset -g batt` 显示 4:20，随电流变化到 3:50，和电量除以电流相符；接电脑 USB 时没有估计。**充满时间和低电量标志还没看过**。按电量计的电量和平均电流估算，报 `TimeRemaining`、`AvgTimeToEmpty`、`AvgTimeToFull`；用电池且不高于 10% 时报 `AtWarnLevel`。原厂没有可用的值：`oplus_chg_v2.ko` 的 `battery_psy_get_prop`（0x3434）把“耗尽时间”写死为 3600，“充满时间”是上层写进去的。充电控制不变。测试 `tests/pad_battery_times.cpp`。关：去掉 `refresh` 里 `times.update` 起的 5 行 |
 
 ## 网络（`patches/wifi/module/`，由 `pad_wifi_module.py` 打在副本上，不要改检出的源码）
 

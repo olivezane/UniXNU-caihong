@@ -41,6 +41,7 @@ extern volatile uint32_t vt_paravirt_refused __attribute__((weak_import));
 extern volatile uint32_t vt_host_sessions __attribute__((weak_import));
 extern volatile uint32_t vt_host_frames_in __attribute__((weak_import));
 extern volatile uint32_t vt_host_frames_out __attribute__((weak_import));
+extern volatile uint32_t vt_host_frames_too_large __attribute__((weak_import));
 extern volatile uint32_t vt_host_errors __attribute__((weak_import));
 extern volatile uint32_t vt_host_error_stage __attribute__((weak_import));
 extern volatile int32_t vt_host_error_value __attribute__((weak_import));
@@ -828,10 +829,10 @@ extern "C" unsigned opd2404_iris33_report(char *dst, size_t size)
     if (n <= 0 || static_cast<size_t>(n) >= size) return 0;
     if (&vt_paravirt_stage && &vt_host_sessions) {
         int m = snprintf(dst + n, size - n,
-            "OPD2404 iris33-vtpv: stage=%u opens=%u msgs=%u sent=%u drop=%u ref=%u sessions=%u in=%u out=%u err=%u err_stage=%u err_val=%d media=(open=%u close=%u src=%u fail=%u fail_err=%#x in_q=%u out_q=%u pic=%u ioc_err=%#x) log=\"%s\" fw=\"%s\"\n",
+            "OPD2404 iris33-vtpv: stage=%u opens=%u msgs=%u sent=%u drop=%u ref=%u sessions=%u in=%u out=%u large=%u err=%u err_stage=%u err_val=%d media=(open=%u close=%u src=%u fail=%u fail_err=%#x in_q=%u out_q=%u pic=%u ioc_err=%#x) log=\"%s\" fw=\"%s\"\n",
             vt_paravirt_stage, vt_paravirt_opens, vt_paravirt_messages, vt_paravirt_sent,
             vt_paravirt_dropped, vt_paravirt_refused, vt_host_sessions, vt_host_frames_in,
-            vt_host_frames_out, vt_host_errors, vt_host_error_stage, vt_host_error_value,
+            vt_host_frames_out, &vt_host_frames_too_large ? vt_host_frames_too_large : 0u, vt_host_errors, vt_host_error_stage, vt_host_error_value,
             &iris_media_stats ? iris_media_stats[0] : 0u,
             &iris_media_stats ? iris_media_stats[1] : 0u,
             &iris_media_stats ? iris_media_stats[2] : 0u,

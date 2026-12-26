@@ -356,6 +356,17 @@ if direct_ufs:
             "  return kIOReturnSuccess;\n"
             "}",
     }
+    # A command answered with UNIT ATTENTION is sent again (PadUfsRetry.h).
+    commands_changes |= {
+        "  if (!*scsiStatus && ((rsp[1] & 0x60) || gRootDiagnostic.residual)) return hostProtocolError (6);\n":
+            "  if (!*scsiStatus && ((rsp[1] & 0x60) || gRootDiagnostic.residual)) return hostProtocolError (6);\n"
+            "  *scsiStatus = PadUfsRetry::withSense (*scsiStatus, rsp);\n",
+        "  if (status != kIOReturnNotReady || (scsi != 0x08 && scsi != 0x28) || attempt >= kBusyRetries) return false;\n":
+            "  if (status != kIOReturnNotReady || !PadUfsRetry::again (scsi) || attempt >= kBusyRetries) return false;\n"
+            "  if (PadUfsRetry::attention (scsi)) __atomic_fetch_add (&opd2404_ufs_unit_attentions, 1, __ATOMIC_RELAXED);\n",
+        "  IODelay (attempt < 4 ? 50U << attempt : 1000U);\n":
+            "  if (const unsigned us = PadUfsRetry::pauseUs (scsi, attempt)) IODelay (us);\n",
+    }
     for old, new in commands_changes.items():
         if commands_source.count(old) != 1:
             raise SystemExit(f"Review the changed UFS RootCommands at {old}")
@@ -372,6 +383,7 @@ if direct_ufs:
     shutil.copyfile(device / "package/PadA750JobPhases.inc", ufs_source / "PadA750JobPhases.inc")
     shutil.copyfile(device / "package/PadA750BlockCycles.inc", ufs_source / "PadA750BlockCycles.inc")
     shutil.copyfile(device / "package/PadUfsSmmu.h", ufs_source / "PadUfsSmmu.h")
+    shutil.copyfile(device / "package/PadUfsRetry.h", ufs_source / "PadUfsRetry.h")
     shutil.copyfile(device / "package/PadGunyahWatchdog.h", ufs_source / "PadGunyahWatchdog.h")
     shutil.copyfile(device / "sources/UniXNU-sheng/package/QcomRpmh.h", ufs_source / "QcomRpmh.h")
     shutil.copyfile(device / "sources/UniXNU-sheng/package/GpuPowerBoard.h", ufs_source / "GpuPowerBoard.h")
@@ -480,7 +492,8 @@ if direct_ufs:
             "  const bool synced = dpuTlbFlushRange (gDpuCb, kDpuWindow + slot * kDpuSlotBytes, span);\n"
             "  gDpuSlotPages[slot] = count;\n"
             "  IOLockUnlock (gDpuLock);",
-        '#include "SmmuTakeover.h"': '#include "SmmuTakeover.h"\n#include "PadUfsSmmu.h"\n'
+        '#include "SmmuTakeover.h"': '#include "SmmuTakeover.h"\n#include "PadUfsSmmu.h"\n#include "PadUfsRetry.h"\n'
+            'extern "C" volatile uint64_t opd2404_ufs_unit_attentions;\n'
             'extern "C" void native_ufs_pad_start_boot_trace(void);',
         "  UfsSmmuPlan plan = planUfsSmmu (stream, dma, bytes, [smmu](unsigned offset) { return read32 (smmu, offset); });":
             "  const auto readSmmu = [smmu](unsigned offset) { return read32 (smmu, offset); };\n"

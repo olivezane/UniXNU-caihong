@@ -20,6 +20,7 @@ extern "C" volatile uint64_t opd2404_ufs_pipe_cmds = 0;
 extern "C" volatile uint64_t opd2404_ufs_async_ops = 0;
 extern "C" volatile uint64_t opd2404_ufs_async_errs = 0;
 extern "C" volatile uint64_t opd2404_ufs_async_rescues = 0;
+extern "C" volatile uint64_t opd2404_ufs_unit_attentions = 0;   // commands sent again after UNIT ATTENTION (PadUfsRetry.h)
 extern "C" volatile uint64_t opd2404_ufs_fua_ops = 0;
 extern "C" volatile uint64_t opd2404_ufs_unmap_ops = 0;
 extern "C" volatile uint64_t opd2404_ufs_unmap_extents = 0;
@@ -775,15 +776,17 @@ static void padUfsAsyncFinishSlot (unsigned slotIdx, bool timedOut)
         }
         if (status == kIOReturnSuccess) {
           status = (scsi == 0) ? kIOReturnSuccess : kIOReturnNotReady;
+          scsi = PadUfsRetry::withSense (scsi, rsp);
           gRootDiagnostic.result = static_cast<uint32_t> (status);
         }
       }
     }
-    // Retryable BUSY (0x08) or TASK SET FULL (0x28): re-issue on same slot using existing PRDs.
-    if (status == kIOReturnNotReady && (scsi == 0x08 || scsi == 0x28) && req.retries < kBusyRetries && !gHost.poisoned) {
+    // Retryable BUSY, TASK SET FULL or UNIT ATTENTION: re-issue on same slot using existing PRDs.
+    if (status == kIOReturnNotReady && PadUfsRetry::again (scsi) && req.retries < kBusyRetries && !gHost.poisoned) {
+      if (PadUfsRetry::attention (scsi)) __atomic_fetch_add (&opd2404_ufs_unit_attentions, 1, __ATOMIC_RELAXED);
       __atomic_fetch_add (&gBusyRetries, 1, __ATOMIC_RELAXED);
       const unsigned attempt = req.retries++;
-      IODelay (attempt < 4 ? 50U << attempt : 1000U);
+      if (const unsigned us = PadUfsRetry::pauseUs (scsi, attempt)) IODelay (us);
       *reinterpret_cast<volatile uint32_t *> (slot.utrd + 8) = 0x0fU;
       __asm__ volatile ("dsb sy" ::: "memory");
       if (!gListUncached) cacheCivac (slot.utrd, 32);
@@ -1014,7 +1017,7 @@ extern "C" unsigned opd2404_ufs_report (char *out, size_t size)
   int n = snprintf (out, size,
                     "OPD2404 UFS: slots=%u(peak=%u,waits=%llu) list=%u zerocopy=%d coherent=%d(probed=%d) "
                     "mcq=%u(%s,q=%u) ice=%u(%s,st=%u) "
-                    "async=%d(ops=%llu,peak=%u,errs=%llu,resc=%llu) fua=%llu "
+                    "async=%d(ops=%llu,peak=%u,errs=%llu,resc=%llu) attn=%llu fua=%llu "
                     "unmap=%llu/%llu/%llu(err=%llu) wb=%u(av=%u0%%,life=%u) "
                     "pipe=%llu/%llu max_ms=%llu link=G%u/%u L%u/%u "
                     "cap=%08x mcq=%08x ver=%08x ccap=%08x/%08x mcfg=%08x\n  %s",
@@ -1031,6 +1034,7 @@ extern "C" unsigned opd2404_ufs_report (char *out, size_t size)
                     __atomic_load_n (&gPadAsyncPeak, __ATOMIC_RELAXED),
                     static_cast<unsigned long long> (__atomic_load_n (&opd2404_ufs_async_errs, __ATOMIC_RELAXED)),
                     static_cast<unsigned long long> (__atomic_load_n (&opd2404_ufs_async_rescues, __ATOMIC_RELAXED)),
+                    static_cast<unsigned long long> (__atomic_load_n (&opd2404_ufs_unit_attentions, __ATOMIC_RELAXED)),
                     static_cast<unsigned long long> (__atomic_load_n (&opd2404_ufs_fua_ops, __ATOMIC_RELAXED)),
                     static_cast<unsigned long long> (__atomic_load_n (&opd2404_ufs_unmap_ops, __ATOMIC_RELAXED)),
                     static_cast<unsigned long long> (__atomic_load_n (&opd2404_ufs_unmap_extents, __ATOMIC_RELAXED)),

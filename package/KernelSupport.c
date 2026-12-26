@@ -999,7 +999,7 @@ SYSCTL_PROC(_hw, OID_AUTO, opd2404_sleep_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLA
 static int
 pad_iris33_status SYSCTL_HANDLER_ARGS
 {
-    char text[768];
+    char text[1024];
     if (!opd2404_iris33_report) {
         strlcpy(text, "disabled\n", sizeof(text));
     } else if (!opd2404_iris33_report(text, sizeof(text))) {

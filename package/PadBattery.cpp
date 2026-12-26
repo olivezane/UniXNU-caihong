@@ -72,6 +72,7 @@ OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService)
 class CaihongBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(CaihongBattery)
     AppleSmartBatteryPack *pack0 = nullptr;
+    PadBatteryTimes times;
     void flag(const char *name, bool value) {
         const OSSymbol *key = OSSymbol::withCString(name);
         if (key) setPSProperty(key, value ? kOSBooleanTrue : kOSBooleanFalse);
@@ -119,6 +120,11 @@ public:
         // OnePlus reports negative battery current into the cell; IOKit expects positive.
         setAmperage(-(v[Current] / 1000));
         number("InstantAmperage", static_cast<uint32_t>(-(v[Current] / 1000)));
+        const PadBatteryTimes::Estimate left = times.update(v, valid);
+        setTimeRemaining(left.remaining);
+        number("AvgTimeToEmpty", static_cast<uint32_t>(left.toEmpty));
+        number("AvgTimeToFull", static_cast<uint32_t>(left.toFull));
+        setAtWarnLevel(left.warn);
         number("AppleRawCurrentCapacity", v[Charge] / 1000);
         const uint32_t fullCap = (valid & (1u << Full)) && v[Full] > 0 ? static_cast<uint32_t>(v[Full] / 1000) : 0;
         const uint32_t designCap = (valid & (1u << DesignCapacity)) && v[DesignCapacity] > 0

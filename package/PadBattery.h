@@ -40,6 +40,42 @@ inline bool decode(const uint8_t *data, uint32_t bytes, PadBatteryReading &readi
 }
 }
 
+// How long the battery lasts or still charges, in minutes, from the gauge's charge and current. The stock driver has nothing to take over:
+// battery_psy_get_prop of oplus_chg_v2.ko (0x3434) answers "time to empty" with a fixed 3600 and "time to full" with a value that
+// something else has set.
+class PadBatteryTimes {
+public:
+    static constexpr int32_t Unknown = 65535, Most = 1200;   // powerd's "no estimate", and its own limit of 20 hours
+    static constexpr int32_t WarnPercent = 10;
+    struct Estimate { int32_t remaining, toEmpty, toFull; bool warn; };
+
+    // `v` in the units of PadBatteryReading: uAh, uA (negative into the cell), 0.01 %.
+    Estimate update(const int32_t *v, uint32_t valid)
+    {
+        const bool present = v[Present] == 1, online = v[Online] == 1;
+        Estimate e{Unknown, Unknown, Unknown, present && !online && (v[Capacity] + 50) / 100 <= WarnPercent};
+        const Way way = !present ? None : !online ? Emptying : v[Status] == 1 && v[Current] < 0 ? Filling : None;
+        if (way != last) average = 0;   // the current of the other direction says nothing
+        last = way;
+        if (present && online && v[Status] == 4) e.remaining = e.toFull = 0;
+        if (way == None) return e;
+        const int64_t current = way == Filling ? -int64_t(v[Current]) : v[Current];
+        if (current <= 0) { average = 0; return e; }
+        average = average ? (3 * average + current) / 4 : current;
+        if (way == Emptying) e.remaining = e.toEmpty = minutes(v[Charge]);
+        else if ((valid & (1u << Full)) && v[Full] > v[Charge]) e.remaining = e.toFull = minutes(int64_t(v[Full]) - v[Charge]);
+        return e;
+    }
+private:
+    enum Way : uint8_t { None, Emptying, Filling } last = None;
+    int64_t average = 0;   // uA, over the last polls (one in 5 to 10 s)
+    int32_t minutes(int64_t charge) const
+    {
+        const int64_t m = (charge * 60 + average / 2) / average;
+        return m > Most ? Most : m < 1 && charge ? 1 : int32_t(m);
+    }
+};
+
 struct PadChargerState {
     uint32_t fastchgEnabled;
     uint32_t thermalSuspended;

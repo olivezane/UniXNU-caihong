@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tablet_ssh.sh [--wait SECONDS] [COMMAND]: run COMMAND on the tablet over SSH (user unixnu, this project's own key). Finds the tablet by
+# tablet_ssh.sh [--wait SECONDS] [COMMAND]: run COMMAND on the tablet over SSH (user wuming, this project's own key). Finds the tablet by
 # the SSH servers announced on the local network; only the tablet has the key. Never uses a password.
 cd "$(dirname "$0")/.." || exit 1
 K=$PWD/.cache/ssh; W=0; [ "$1" = --wait ] && { W=$2; shift 2; }
@@ -10,7 +10,7 @@ O=(-i "$K/tablet" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -
 works() {
     [ -n "$1" ] || return 1
     local h=$K/known_hosts r; [ -s "$h" ] || h=$(mktemp "$K/candidate.XXXXXX")
-    r=$(ssh -o UserKnownHostsFile="$h" "${O[@]}" "unixnu@$1" 'sysctl -n hw.opd2404_smc_status >/dev/null && echo tablet' </dev/null 2>/dev/null)
+    r=$(ssh -o UserKnownHostsFile="$h" "${O[@]}" "wuming@$1" 'sysctl -n hw.opd2404_smc_status >/dev/null && echo tablet' </dev/null 2>/dev/null)
     if [ "$h" != "$K/known_hosts" ]; then if [ "$r" = tablet ]; then mv "$h" "$K/known_hosts"; else rm -f "$h"; fi; fi
     [ "$r" = tablet ]
 }
@@ -24,4 +24,4 @@ while :; do
 done
 [ -n "$at" ] || { echo "the tablet does not answer over SSH" >&2; exit 1; }
 echo "$at" > "$K/address"
-exec ssh "${O[@]}" "unixnu@$at" "${@:-true}"
+exec ssh "${O[@]}" "wuming@$at" "${@:-true}"
