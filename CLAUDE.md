@@ -30,8 +30,8 @@ repeat this. Use only the files of the stock OTA package (path under Layout). Th
   about the hardware, the stock firmware is right.
 - No guessed values, and no trying numbers out on the tablet, while the answer can be read. If it is not in the firmware, say so and name what you searched.
 - Name the stock source (file and function, node or offset) in the code comment or in `CHANGES.md`.
-- The partition backup in `../inputs/backup/` is only for restoring. `../inputs/firmware/stock/init_boot_b.img` differs from the package: do not
-  use it as stock.
+- The partition backup in `../inputs/backup/` is only for restoring. `../inputs/firmware/stock/init_boot_b.img` is the stock image with KernelSU
+  (root) added: do not use it as stock.
 - `.cache/` can be deleted: if the extracted files are missing, extract them again with the same script instead of going on without them.
 
 ## This tablet
