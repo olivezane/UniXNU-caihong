@@ -68,6 +68,7 @@
 | 重播和跳转不占内存、不丢帧 | `patches/iris33/opd2404-guest-surfaces.patch` | 测试 `tablet_movie_jump.sh` |
 | 消息竞争、HEVC 能力查询 | `caihong-message-race.patch`、`caihong-decoder-capabilities.patch` | 来自旧移植 |
 | 超过 2 MiB 的视频帧 | `patches/iris33/opd2404-frame-pieces.patch`、`package/iris33/VtPieces.h` | 本机实测：4K HEVC 30 帧（每帧 3.9 到 5.1 MB）反复解码，`bad 0`，`err=0`、`large=0`；没有逐像素比对。VideoToolbox 把大帧拆成几条消息，原来每条都当坏帧拒绝；现在拼好再解码。比解码器输入缓冲区还大的帧报错，不再截断。`VtPieces.h` 和测试来自 GuangYiDing/OPPO-Pad-Mini-macOS-Release（BSD-2-Clause-Patent）。测试 `tests/pad_video_pieces.cpp`。关：从 `build_pad_iris_video.py` 的列表里去掉这个补丁 |
+| 隔行 H.264 改走软件解码 | `patches/iris33/opd2404-refuse-interlaced.patch`、`package/iris33/VtInterlace.h` | 本机实测（从内存启动，没有刷写）：1080i 的 50 帧全部解出，和强制软件解码的校验值相同，沙盒里也一样；普通 H.264、HEVC 仍走硬件。驱动只会解逐行画面，隔行的要开始后才发现，播放器一直等（`9b669f50` 上重现过：15 秒没有画面）。现在看 `avcC` 就拒绝，macOS 自己换成软件解码。原厂 `msm_video.ko` 只在压缩格式（UBWC）下解隔行，我们输出的是线性格式。检查和测试来自 GuangYiDing/OPPO-Pad-Mini-macOS-Release。测试 `tests/pad_video_interlace.cpp`。关：从 `build_pad_iris_video.py` 的列表里去掉这个补丁 |
 
 ## 声音和摄像头
 

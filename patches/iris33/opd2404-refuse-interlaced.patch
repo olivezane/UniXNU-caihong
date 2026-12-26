@@ -1,0 +1,19 @@
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -49,6 +49,7 @@
+ #include <stdarg.h>
+ #include "VtWire.h"
+ #include "IrisMedia.h"
++#include "VtInterlace.h"
+ #include "VtPieces.h"
+ #include <pexpert/pexpert.h>
+ 
+@@ -3049,6 +3050,8 @@
+     if (find(d.extensions, d.extensionsSize, cc("avcC"), record)) {
+         if (record.size < 4) return false;
+         const uint8_t profile = record.body[1];
++        // Refused here, VideoToolbox takes its software decoder (VtInterlace.h).
++        if (avcInterlaced(record.body, record.size)) return false;
+         return profile == 66 || profile == 77 || profile == 100;   // Baseline, Main, High
+     }
+     if (find(d.extensions, d.extensionsSize, cc("hvcC"), record)) {

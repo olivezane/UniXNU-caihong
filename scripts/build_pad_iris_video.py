@@ -43,6 +43,7 @@ def board_objects(tree, namespace):
         "caihong-message-race.patch",
         "opd2404-guest-surfaces.patch",
         "opd2404-frame-pieces.patch",
+        "opd2404-refuse-interlaced.patch",
     ):
         subprocess.run(
             ["patch", "--batch", "--fuzz=0", "-p1", "-i", DEVICE / "patches/iris33" / patch_name],

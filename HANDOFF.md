@@ -98,6 +98,7 @@
 - `storage_link` 的 `enter_error`、`exit_error`：1 有命令没完成，2 控制器没准备好，3 命令被拒绝，4 没有回答，5 电源状态不对，6 链路丢失，7 控制器忘了设置。
 
 其他还没试过的：
+- 隔行 H.264 改走软件解码：从内存启动试过，有效，还没刷写。镜像 `out/candidates/20261226-interlaced/`（`ram-boot.img` `bda78e95…`，`userdata-boot.img` `ee646fbd…`），内容是现在装的加这一处。
 - 三处小修（已装）还剩下没看过的。和突然重启的调查分开看，不要混在一次启动里下结论。
   - 登录：平板账户已从 `unixnu` 改名为 `wuming`，已能登录。账户再改名时要同时改 `CHANGES.md` 里列的三个文件。
   - 视频：通过。`scripts/tablet_movie_jump.sh` 放 1 秒 4K HEVC（30 帧全部超过 2 MiB），`bad 0`，`err=0`、`large=0`。没有逐像素比对，也没有用旧镜像放同一段来对照。
@@ -216,10 +217,10 @@
 
 - [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（主体 BSD-2-Clause-Patent，用前看文件头）：一加平板 2 Pro，也基于 UniXNU。Apple 账号和沙盒解码的思路来自它。它把定时查询改成中断，亮屏静置约 3.9 W。
 - [tiann/iDroid](https://github.com/tiann/iDroid)（GPL-3.0，代码不要抄进来）：不直接驱动硬件。`docs/gpu/` 里有 Adreno 750 算错的例子和 Safari 图块消失的原因。
-- [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)（看的是 `55fb074`，v0.5.3；大多是 BSD-2-Clause-Patent，内核补丁是 APSL，`qcom_iris/` 里有 25 个 GPL-2.0 文件，用前看文件头）：OPPO Pad Mini，SM8845 和 Adreno 829，寄存器、固件和内核地址都不能照搬。下面只是读代码对照的结果，效果是对方自己报告的。没有找到能解释本机突然重启的内容。拼接大视频帧、`UNIT ATTENTION` 重发、电池剩余时间三处已经照它的思路做了，见 [CHANGES.md](CHANGES.md)。
+- [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)（看的是 `55fb074`，v0.5.3；大多是 BSD-2-Clause-Patent，内核补丁是 APSL，`qcom_iris/` 里有 25 个 GPL-2.0 文件，用前看文件头）：OPPO Pad Mini，SM8845 和 Adreno 829，寄存器、固件和内核地址都不能照搬。下面只是读代码对照的结果，效果是对方自己报告的。没有找到能解释本机突然重启的内容。拼接大视频帧、`UNIT ATTENTION` 重发、电池剩余时间、拒绝隔行 H.264 四处已经照它的思路做了，见 [CHANGES.md](CHANGES.md)。
   - 显卡同步：`Opd2515AgxSurface.h` 让 `IOSurfaceLock` 在内核里等显卡画完（最多 250 毫秒），能补上“只 `commit` 不等的程序仍可能读不全”。它的内核地址是 26C5035r 的，要在 26C91 里重找，显卡驱动也要配合改。
   - 最深待机：`Opd2515Sleep.cpp`、`Opd2515SleepPlan.h`、`Opd2515UfsParkProto.h` 有各部件停下和恢复的先后顺序。
   - 存储：内核补丁 `0072`、`0073` 在控制器不回答时复位它，我们没有这一步。`tests/ufs_driver_sim.c` 在电脑上模拟存储控制器。
   - 空闲唤醒：`lpm quiet` 把各驱动的轮询对齐到 16 毫秒，它的模型里 10 秒的唤醒从 4375 次降到 629 次。
-  - 视频：隔行 H.264 在开头就拒绝，改走软件解码（`VtWire.h` 的 `avcInterlaced`），我们没有。VP9、AV1 中途换分辨率时先放完旧画面再拆缓冲区，我们是马上拆。
+  - 视频：VP9、AV1 在同一个会话里换分辨率，本机会丢掉后面所有画面（2026-12-26 用 `sandbox_decode_check` 重现：720p、1080p、540p 各 30 帧，VP9 只出来 30 帧，AV1 28 帧；`fail_err=0x5000003`，`err_stage=54`）。它等到标着“最后一帧”的旧画面出来才停输出、退掉旧缓冲区，再按新尺寸重新要画面缓冲区（`VtHost.cpp` 的 `changeCapture`、`followStream`，`IrisMedia.cpp` 的 `streamOff`）；我们一收到通知就拆，也不改画面尺寸。要改三层代码，还没做。容器里另有说明的切换一般会重开会话，不走这条路（推断）。
   - 用不上：签名页补丁 `0044`（我们没有启用那两种改写），静止画面降刷新（要屏幕自己存图，本机屏是视频模式）。
