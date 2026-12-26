@@ -19,6 +19,9 @@
 #include <sys/proc_internal.h>
 #include <sys/proc_private.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
+#include "PadClockOffset.h"
+extern boolean_t IOCurrentTaskHasEntitlement(const char *entitlement);
 #endif
 
 // The stock OPD2404 FDT selects the SMC conduit. SYSTEM_RESET only returns
@@ -1768,6 +1771,31 @@ SYSCTL_OID_MANUAL(_kern, OID_AUTO, monotonicclock_rate_usecs, CTLTYPE_QUAD | CTL
 SYSCTL_OID_MANUAL(_kern, OID_AUTO, monotonicclock_usecs, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_KERN,
     NULL, 0, pad_monotonic_clock, "Q", "PMK8550 elapsed microseconds with optional Mach time sample");
 
+// The other half of the time service's clock (PadClockOffset.h). Set by whoever may set the time, as settimeofday() decides it.
+static long long pad_clock_offset_us;
+static int
+pad_clock_offset SYSCTL_HANDLER_ARGS
+{
+    uint64_t sample[2] = { 0 };
+    const long long stored = __atomic_load_n(&pad_clock_offset_us, __ATOMIC_RELAXED);
+    long long value = pad_clock_offset_answer(stored, !stored && opd2404_read_monotonic_rtc(sample) == 0);
+    if (req->newptr && !IOCurrentTaskHasEntitlement(SETTIME_ENTITLEMENT) && proc_suser(current_proc()) != 0) {
+        return EPERM;
+    }
+    const int error = sysctl_handle_quad(oidp, &value, 0, req);
+    if (error || !req->newptr) {
+        return error;
+    }
+    if (!pad_clock_offset_valid(value)) {
+        return EINVAL;
+    }
+    __atomic_store_n(&pad_clock_offset_us, value, __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_kern, OID_AUTO, monotoniclock_offset_usecs,
+    CTLTYPE_QUAD | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_KERN,
+    NULL, 0, pad_clock_offset, "Q", "Time of day less the PMK8550 counter in microseconds; 0: the counter cannot be read");
+
 void opd2404_publish_monotonic_clock(void);
 void
 opd2404_publish_monotonic_clock(void)
@@ -1776,6 +1804,7 @@ opd2404_publish_monotonic_clock(void)
     if (opd2404_read_monotonic_rtc && !__atomic_exchange_n(&published, true, __ATOMIC_ACQ_REL)) {
         sysctl_register_oid(&sysctl__kern_monotonicclock_rate_usecs);
         sysctl_register_oid(&sysctl__kern_monotonicclock_usecs);
+        sysctl_register_oid(&sysctl__kern_monotoniclock_offset_usecs);
     }
 }
 

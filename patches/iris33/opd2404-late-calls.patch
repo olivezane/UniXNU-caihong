@@ -1,0 +1,64 @@
+diff -ruN a/kernel/VtParavirt.cpp b/kernel/VtParavirt.cpp
+--- a/kernel/VtParavirt.cpp	2026-12-26 23:38:18.490752469 +0800
++++ b/kernel/VtParavirt.cpp	2026-12-26 23:38:18.521201226 +0800
+@@ -79,6 +79,7 @@
+ // 3 the send buffer, 4 its mapping, 5 too large); clients closed.
+ volatile uint32_t vt_paravirt_notify_calls, vt_paravirt_notify_type, vt_paravirt_notify_result, vt_paravirt_buffer_fail;
+ volatile uint32_t vt_paravirt_closes;
++volatile uint32_t vt_paravirt_late;   // calls on a connection that was closed already
+ struct vt_paravirt_record vt_paravirt_log[LogEntries];
+ volatile uint64_t vt_paravirt_capture_pa;
+ int vt_paravirt_attach(void);
+@@ -124,7 +125,7 @@
+     OSDeclareDefaultStructors(AppleVideoToolboxParavirtualizationUserClient)
+     typedef IOUserClient super;
+     task_t owner;
+-    IOLock *lock;
++    IOLock *lock;         // the calls, one at a time (but selector 4), and `host`
+     IOBufferMemoryDescriptor *send;
+     IOMemoryMap *sendMap;
+     IOSharedDataQueue *queue;
+@@ -172,8 +173,16 @@
+         IOLockWakeup(sendLock, &queue, false);
+         IOLockUnlock(sendLock);
+     }
+-    void *closingHost = host;
+-    host = nullptr;
++    // A normal close waits for the calls inside. The kernel does not when the program that opened the connection ends and another one
++    // holds a right to it (iokit_task_terminate_phase2 calls clientDied at once). Such a call ends first: it no longer waits for room in
++    // the queue. Later ones are refused, so that none finds the sessions or maps memory into the program that is gone.
++    void *closingHost = nullptr;
++    if (lock) {
++        IOLockLock(lock);
++        closingHost = host;
++        host = nullptr;
++        IOLockUnlock(lock);
++    }
+     vt_host_client_close(closingHost);
+     if (!isInactive()) terminate();
+     return kIOReturnSuccess;
+@@ -299,6 +308,11 @@
+     }
+     IOReturn result = kIOReturnUnsupported;
+     IOLockLock(lock);
++    if (closing) {
++        IOLockUnlock(lock);
++        __atomic_fetch_add(&vt_paravirt_late, 1, __ATOMIC_RELAXED);
++        return kIOReturnNotAttached;
++    }
+     switch (selector) {
+     case 0:
+         if (a->scalarInputCount != 1 || a->scalarOutputCount < 3) { result = kIOReturnBadArgument; break; }
+@@ -332,6 +346,12 @@
+     if (type != 0) { vt_paravirt_notify_result = kIOReturnBadArgument; return kIOReturnBadArgument; }
+     IOLockLock(lock);
+     IOReturn result = kIOReturnNotReady;
++    if (closing) {
++        IOLockUnlock(lock);
++        __atomic_fetch_add(&vt_paravirt_late, 1, __ATOMIC_RELAXED);
++        vt_paravirt_notify_result = uint32_t(kIOReturnNotAttached);
++        return kIOReturnNotAttached;
++    }
+     if (!queue) {
+         uint64_t out[3];
+         result = buffers(FirstSendBytes, out);

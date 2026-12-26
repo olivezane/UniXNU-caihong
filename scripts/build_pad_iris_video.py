@@ -45,6 +45,7 @@ def board_objects(tree, namespace):
         "opd2404-frame-pieces.patch",
         "opd2404-refuse-interlaced.patch",
         "opd2404-size-change.patch",
+        "opd2404-late-calls.patch",
     ):
         subprocess.run(
             ["patch", "--batch", "--fuzz=0", "-p1", "-i", DEVICE / "patches/iris33" / patch_name],
