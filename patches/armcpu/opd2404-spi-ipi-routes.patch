@@ -26,7 +26,7 @@
 +volatile uint32_t armcpu_deep_sleep_cold = 0;
 +volatile uint32_t armcpu_deep_sleep_warm = 0;
 +volatile int32_t  armcpu_deep_sleep_last_rc = 0;
-+static bool gDeepSleepEnabled = true;
++extern "C" bool opd2404_deep_sleep_ready (void) __attribute__((weak_import)); static bool gDeepSleepEnabled = true;
 +static volatile uint32_t gSleepInDeepWait = 0;
 +static uint32_t gSleepSavedGicd[32] = {};
 +static unsigned gSleepSavedWords = 0;
@@ -333,7 +333,7 @@
    uint64_t value = 1;
    __asm__ volatile ("msr icc_igrpen1_el1, %0\n\tdsb sy\n\tisb" :: "r" (value) : "memory");
    st.phase = 3;
-+  if (gDeepSleepEnabled) {
++  if (gDeepSleepEnabled && (!&opd2404_deep_sleep_ready || opd2404_deep_sleep_ready ())) {
 +    for (unsigned w = 0; w < ARMCPU_SLEEP_SPI_WORDS; ++w) { gSleepSavedGicd[w] = saved[w]; }
 +    gSleepSavedWords = words;
 +    gSleepDeepStart = start;

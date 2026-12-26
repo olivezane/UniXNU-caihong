@@ -454,6 +454,16 @@ def main():
     parser.add_argument('--ufs-boot', action='store_true', help='Build the firmware carrier for the internal UFS boot partition')
     parser.add_argument('--ram-payload', action='store_true',
                         help='UFS carrier that takes the kernel from the boot image ramdisk (scripts/build_ram_boot.py)')
+    parser.add_argument('--loop-short', action='store_true', help='With --boot-loop: restart right after ScmDxeCompat')
+    parser.add_argument('--self-ping', action='store_true',
+                        help='With --boot-loop: raise the mailbox interrupt before the first call to the secure world and show the result')
+    parser.add_argument('--keep-unhandled-irq', action='store_true',
+                        help='With --self-ping: leave out the fix for interrupts without a handler, to show the hang')
+    parser.add_argument('--fast-tick', type=int, default=0, metavar='US',
+                        help='With --boot-loop: a timer interrupt every US microseconds in the first five seconds')
+    parser.add_argument('--boot-loop', type=int, nargs='?', const=600, default=0, metavar='SECONDS',
+                        help='With --ram-payload: restart into fastboot instead of starting the kernel (scripts/tablet_boot_loop.py); a start that hangs '
+                             'stays on the screen for SECONDS (600)')
     parser.add_argument('--charger-adsp', action=argparse.BooleanOptionalAction, default=None,
                         help='Start the stock charging ADSP at handoff (default for a regular UFS desktop boot)')
     parser.add_argument('--ufs-entry-trace', nargs='?', const='constructors', choices=UFS_TRACE_STOPS,
@@ -501,6 +511,12 @@ def main():
         parser.error('USB log export requires a DEBUG firmware build')
     if opts.trace_view and (opts.handoff_watchdog != 'boot' or not opts.keep_firmware_display or opts.charger_adsp is not False):
         parser.error('The trace view takes the options of the normal carrier, with --no-charger-adsp')
+    if (opts.fast_tick or opts.loop_short) and not opts.boot_loop:
+        parser.error('--fast-tick and --loop-short are tests for --boot-loop')
+    if opts.self_ping and (not opts.boot_loop or opts.loop_short) or opts.keep_unhandled_irq and not opts.self_ping:
+        parser.error('--self-ping is a test for the full --boot-loop, --keep-unhandled-irq its counter-test')
+    if opts.boot_loop and not opts.ram_payload:
+        parser.error('The boot loop is a variant of the RAM payload carrier')
     if opts.usb_log and opts.ufs_boot:
         parser.error('Select one board firmware variant')
     if opts.ufs_entry_trace and (not opts.ufs_boot or opts.target != 'DEBUG'):
@@ -591,6 +607,14 @@ def main():
             build_dir = 'Build/caihongRamPayloadPkg'
             probe_dir /= 'ram-payload'
             context_firmware['defines']['PAD_RAM_PAYLOAD'] = '1'
+        if opts.boot_loop:
+            build_dir = 'Build/caihongBootLoopPkg'
+            probe_dir /= 'boot-loop'
+            context_firmware['defines']['PAD_BOOT_LOOP'] = str(opts.boot_loop)
+            context_firmware['defines']['PAD_LOOP_SHORT'] = str(int(opts.loop_short))
+            context_firmware['defines']['PAD_FAST_TICK'] = str(opts.fast_tick * 10)
+            context_firmware['defines']['PAD_SELF_PING'] = str(int(opts.self_ping))
+            context_firmware['defines']['PAD_KEEP_UNHANDLED_IRQ'] = str(int(opts.keep_unhandled_irq))
         context_firmware['defines'].update(PAD_UFS_BOOT='1', PAD_PROBE_OUTPUT=build_dir)
         if opts.ufs_read_check:
             context_firmware['defines']['PAD_PROBE_UFS_READ'] = '1'
@@ -698,6 +722,12 @@ def main():
             if opts.charger_adsp:
                 report['charger_pil_handoff'] = 'FULL_ADSP'
             report['boot_storage'] = 'UFS LUN 0'
+            if opts.boot_loop:
+                report['boot_loop'] = True
+                report['fast_tick_us'] = opts.fast_tick
+                report['loop_short'] = opts.loop_short
+                report['self_ping'] = opts.self_ping
+                report['unhandled_irq_fix'] = not opts.keep_unhandled_irq
             if opts.display_handoff_report:
                 report['display_handoff_report'] = True
             if opts.panel_alpha_pattern:

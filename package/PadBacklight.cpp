@@ -6,6 +6,7 @@
 #include <IOKit/IOLocks.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include "GeniI2c.h"
+#include "PadQupSerialVote.h"
 #include "PadBacklightMap.inc"
 
 extern "C" volatile int32_t opd2404_backlight_service_stats[8] __attribute__((weak_import));
@@ -48,9 +49,9 @@ OSSharedPtr<IOMemoryMap> mapRegisters(uint64_t address, size_t size, bool writab
 uint32_t reg(const OSSharedPtr<IOMemoryMap> &map, unsigned offset) {
     return *reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress() + offset);
 }
-void vote(const OSSharedPtr<IOMemoryMap> &map, uint32_t value) {
-    *reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress() + 8) = value;
-    __asm__ volatile("dsb sy" ::: "memory");
+// Under the lock of all serial clocks: an unlocked read and write could take back the vote another driver set in between.
+void vote(const OSSharedPtr<IOMemoryMap> &map, uint32_t bits, bool on) {
+    (void)padUpdateQupSerialVotes(reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress() + 8), bits, on ? bits : 0);
 }
 
 // Poll the shared GENI transfer state machine. Keep the external IRQ line
@@ -220,7 +221,7 @@ int executeOp(Handoff &state, OpKind op, uint32_t requestedLevel, int32_t *outLe
         if (v == UINT32_MAX || ((v >> 31) && !(i >= 2 && (v & 2)))) return -19;
     }
     const uint32_t added = serial & ~state.before;
-    if (added) vote(votes, reg(votes, 8) | added);
+    if (added) vote(votes, added, true);
     state.held = reg(votes, 8);
     int result = -110;
     for (unsigned i = 0; i < 25; ++i) {
@@ -364,7 +365,7 @@ int executeOp(Handoff &state, OpKind op, uint32_t requestedLevel, int32_t *outLe
             }
         }
     }
-    if (added) vote(votes, reg(votes, 8) & ~added);
+    if (added) vote(votes, added, false);
     state.after = reg(votes, 8);
     return result;
 }

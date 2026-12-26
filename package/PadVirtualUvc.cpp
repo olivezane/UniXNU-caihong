@@ -20,6 +20,7 @@
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <string.h>
+#include <pexpert/pexpert.h>
 #include "OriginalUsbUvcABI.h"
 #include "PadCamera.h"
 
@@ -30,6 +31,7 @@ namespace {
 constexpr uint32_t kUsbSpeedHigh = 2u; // kInternalUSBHostConnectionSpeedHigh (480 Mbps)
 constexpr uint32_t kUvcMaxPayload = 65536u;
 constexpr uint32_t kUvcFrameBytes = kOpdCamOutYuy2Bytes; // 1280 * 720 * 2 = 1,843,200
+constexpr uint32_t kUvcLargeBytes = kOpdCamLargeYuy2Bytes; // 1920 * 1080 * 2 = 4,147,200
 constexpr uint32_t kUvcFrameInterval = 333333u;          // 30 fps (100 ns units)
 constexpr uint32_t kUvcClockHz = 48000000u;
 
@@ -91,18 +93,18 @@ static const uint8_t kDeviceQualDesc[10] = {
     10, 0x06, 0x00, 0x02, 0xEF, 0x02, 0x01, 64, 1, 0
 };
 
-// Complete UVC 1.1 Bulk-IN Configuration Descriptor (164 bytes exact!)
+// Complete UVC 1.1 Bulk-IN Configuration Descriptor (212 bytes)
 //   Config (9) + IAD (8)
 //   + VC Ifc0 (9) + VC_HEADER (13) + VC_INPUT_TERM (18) + VC_PROC_UNIT (11) + VC_OUT_TERM (9)
 //     + EP 0x82 Intr (7) + CS_EP Intr (5)
 //   + VS Ifc1 alt0 (9) + VS_INPUT_HDR (14) + VS_FMT_UNCOMP YUY2 (27) + VS_FRAME 1280x720 (30)
 //     + VS_COLORFORMAT (6) + EP 0x81 Bulk (7)
-//   Total = 9+8 + 9+13+18+11+9+7+5 + 9+14+27+30+6+7 = 17 + 72 + 93 = 182 bytes!
+//   Total = 9+8 + 9+13+18+11+9+7+5 + 9+14+27+30+30+6+7 = 17 + 72 + 123 = 212 bytes!
 //   VC CS total = 13+18+11+9 = 51 (0x33)
-//   VS CS total = 14+27+30+6 = 77 (0x4D)
-static const uint8_t kConfigDesc[182] = {
+//   VS CS total = 14+27+30+30+6 = 107 (0x6B)
+static constexpr uint8_t kConfigDesc[212] = {
     // Configuration Descriptor (9)
-    9, 0x02, 182, 0,
+    9, 0x02, 212, 0,
     2,          // bNumInterfaces
     1,          // bConfigurationValue
     0,          // iConfiguration
@@ -169,10 +171,10 @@ static const uint8_t kConfigDesc[182] = {
     // Standard Interface Descriptor (9)
     9, 0x04, 1, 0, 1, 0x0E, 0x02, 0x00, 0,
 
-    // CS_INTERFACE: VS_INPUT_HEADER (14), wTotalLength = 77 (0x004D)
+    // CS_INTERFACE: VS_INPUT_HEADER (14), wTotalLength = 107 (0x006B)
     14, 0x24, 0x01,
     1,          // bNumFormats = 1
-    77, 0x00,   // wTotalLength = 77
+    107, 0x00,  // wTotalLength = 107
     0x81,       // bEndpointAddress = 0x81 (Bulk-IN)
     0x00,       // bmInfo
     3,          // bTerminalLink = 3
@@ -185,7 +187,7 @@ static const uint8_t kConfigDesc[182] = {
     // CS_INTERFACE: VS_FORMAT_UNCOMPRESSED YUY2 (27)
     27, 0x24, 0x04,
     1,          // bFormatIndex = 1
-    1,          // bNumFrameDescriptors = 1
+    2,          // bNumFrameDescriptors = 2
     // GUID YUY2: 32595559-0000-0010-8000-00AA00389B71
     0x59, 0x55, 0x59, 0x32, 0x00, 0x00, 0x10, 0x00,
     0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
@@ -205,6 +207,19 @@ static const uint8_t kConfigDesc[182] = {
     0x00, 0x00, 0x5E, 0x1A, // dwMaxBitRate = 442,368,000 bps
     0x00, 0x20, 0x1C, 0x00, // dwMaxVideoFrameBufferSize = 1,843,200 (0x001C2000)
     0x15, 0x16, 0x05, 0x00, // dwDefaultFrameInterval = 333,333 (0x00051615)
+    1,                      // bFrameIntervalType = 1 discrete interval
+    0x15, 0x16, 0x05, 0x00, // dwFrameInterval(1) = 333,333
+
+    // CS_INTERFACE: VS_FRAME_UNCOMPRESSED 1920x1080 @ 30fps (30)
+    30, 0x24, 0x05,
+    2,                      // bFrameIndex = 2
+    0x00,                   // bmCapabilities
+    0x80, 0x07,             // wWidth = 1920
+    0x38, 0x04,             // wHeight = 1080
+    0x00, 0x80, 0x53, 0x3B, // dwMinBitRate = 995,328,000 bps
+    0x00, 0x80, 0x53, 0x3B, // dwMaxBitRate = 995,328,000 bps
+    0x00, 0x48, 0x3F, 0x00, // dwMaxVideoFrameBufferSize = 4,147,200
+    0x15, 0x16, 0x05, 0x00, // dwDefaultFrameInterval = 333,333
     1,                      // bFrameIntervalType = 1 discrete interval
     0x15, 0x16, 0x05, 0x00, // dwFrameInterval(1) = 333,333
 
@@ -246,15 +261,15 @@ static uint32_t buildStringDesc(uint8_t idx, uint32_t camIdx, uint8_t *out, uint
     return total;
 }
 
-static UvcProbeCommit defaultProbeCommit()
+static UvcProbeCommit defaultProbeCommit(uint8_t frame = 1u)
 {
     UvcProbeCommit p{};
     p.bmHint = 1u;
     p.bFormatIndex = 1u;
-    p.bFrameIndex = 1u;
+    p.bFrameIndex = frame == 2u ? 2u : 1u;
     p.dwFrameInterval = kUvcFrameInterval;
     p.wDelay = 33u;
-    p.dwMaxVideoFrameSize = kUvcFrameBytes;
+    p.dwMaxVideoFrameSize = frame == 2u ? kUvcLargeBytes : kUvcFrameBytes;
     p.dwMaxPayloadTransferSize = kUvcMaxPayload;
     p.dwClockFrequency = kUvcClockHz;
     p.bmFramingInfo = 0x03u; // FID + EOF
@@ -291,6 +306,7 @@ struct UvcStats {
     uint32_t uvcCommitReqs = 0;
     uint32_t bulkReqs = 0;
     uint32_t bulkFramesSent = 0;
+    uint32_t largeFrames = 0;
     uint32_t bulkAborts = 0;
     uint32_t streamOpens = 0;
     uint32_t streamCloses = 0;
@@ -416,8 +432,14 @@ public:
 
     void free() override {
         streamerStop = true;
-        ctrlThreadStop = true;
-        if (yuy2Buf) { IOFreeData(yuy2Buf, kUvcFrameBytes); yuy2Buf = nullptr; }
+        if (qLock) {
+            IOLockLock(qLock);
+            ctrlThreadStop = true;
+            IOLockWakeup(qLock, &ctrlDoneCnt, false);
+            while (ctrlThreadRunning) IOLockSleep(qLock, &ctrlThreadRunning, THREAD_UNINT);
+            IOLockUnlock(qLock);
+        }
+        if (yuy2Buf) { IOFreeData(yuy2Buf, kUvcLargeBytes); yuy2Buf = nullptr; }
         if (qLock) { IOLockFree(qLock); qLock = nullptr; }
         super::free();
     }
@@ -444,22 +466,21 @@ public:
     }
 
     void ctrlCompleterLoop() {
+        // OPD2404: sleep until a request is queued. Asking every millisecond woke a core all the time.
+        IOLockLock(qLock);
         while (!ctrlThreadStop) {
-            void *req = nullptr;
-            IOLockLock(qLock);
-            if (ctrlDoneCnt > 0) {
-                req = ctrlDoneQ[0];
-                for (size_t i = 1; i < ctrlDoneCnt; ++i) ctrlDoneQ[i - 1] = ctrlDoneQ[i];
-                --ctrlDoneCnt;
-            }
+            if (!ctrlDoneCnt) { IOLockSleep(qLock, &ctrlDoneCnt, THREAD_UNINT); continue; }
+            void *req = ctrlDoneQ[0];
+            for (size_t i = 1; i < ctrlDoneCnt; ++i) ctrlDoneQ[i - 1] = ctrlDoneQ[i];
+            --ctrlDoneCnt;
             IOLockUnlock(qLock);
-            if (req) {
-                completeReqOnWorkLoop(req);
-                gUvcStats.ctrlDone++;
-            } else {
-                IOSleep(1);
-            }
+            completeReqOnWorkLoop(req);
+            gUvcStats.ctrlDone++;
+            IOLockLock(qLock);
         }
+        ctrlThreadRunning = false;
+        IOLockWakeup(qLock, &ctrlThreadRunning, false);
+        IOLockUnlock(qLock);
     }
 
     IOReturn HC_CREATE_PORTS() override {
@@ -600,6 +621,16 @@ public:
                 } else if (dType == 0x02) {
                     memcpy(resp, kConfigDesc, sizeof(kConfigDesc));
                     respLen = sizeof(kConfigDesc);
+                    unsigned large = 1;
+                    PE_parse_boot_argn("opd2404-camera-1080", &large, sizeof(large));
+                    if (!large) {   // only 1280x720: without the second frame descriptor (30 bytes at 169)
+                        static_assert(sizeof(kConfigDesc) == 212 && kConfigDesc[102] == 107 && kConfigDesc[116] == 2 && kConfigDesc[169] == 30 && kConfigDesc[172] == 2);
+                        memmove(resp + 169, resp + 199, 13);
+                        respLen -= 30;
+                        resp[2] = uint8_t(respLen);
+                        resp[102] = 77;
+                        resp[116] = 1;
+                    }
                 } else if (dType == 0x06) {
                     memcpy(resp, kDeviceQualDesc, sizeof(kDeviceQualDesc));
                     respLen = sizeof(kDeviceQualDesc);
@@ -656,8 +687,8 @@ public:
                         const uint32_t n = ioLen < sizeof(UvcProbeCommit) ? ioLen : uint32_t(sizeof(UvcProbeCommit));
                         buf->readBytes(0, &incoming, n);
                     }
-                    // Clamp to our single supported format (1280x720 YUY2 @ 30fps, 64 KiB Bulk payload)
-                    st = defaultProbeCommit();
+                    // YUY2 at 30 fps in 1280x720 or 1920x1080, 64 KiB Bulk payload; anything else becomes 1280x720.
+                    st = defaultProbeCommit(incoming.bFrameIndex);
                     st.bmHint = incoming.bmHint;
                     if (cs == 0x02) {
                         probeState[camIdx] = st;
@@ -720,6 +751,7 @@ public:
         IOLockLock(qLock);
         if (ctrlDoneCnt < kMaxQueue) {
             ctrlDoneQ[ctrlDoneCnt++] = req;
+            IOLockWakeup(qLock, &ctrlDoneCnt, false);
             IOLockUnlock(qLock);
         } else {
             IOLockUnlock(qLock);
@@ -802,6 +834,7 @@ public:
                 IOLockLock(qLock);
                 if (ctrlDoneCnt < kMaxQueue) {
                     ctrlDoneQ[ctrlDoneCnt++] = toAbort[i];
+                    IOLockWakeup(qLock, &ctrlDoneCnt, false);
                     IOLockUnlock(qLock);
                     continue;
                 }
@@ -859,7 +892,7 @@ public:
     }
 
     void bulkStreamerLoop() {
-        if (!yuy2Buf) yuy2Buf = static_cast<uint8_t *>(IOMallocData(kUvcFrameBytes));
+        if (!yuy2Buf) yuy2Buf = static_cast<uint8_t *>(IOMallocData(kUvcLargeBytes));
         if (!yuy2Buf) {
             IOLockLock(qLock);
             streamerRunning = false;
@@ -868,7 +901,8 @@ public:
         }
 
         uint32_t openCam = UINT32_MAX;
-        uint32_t frameOff = kUvcFrameBytes; // force grab on first Bulk request
+        uint32_t frameBytes = kUvcFrameBytes; // of the picture being sent
+        uint32_t frameOff = kUvcLargeBytes; // force grab on first Bulk request
         uint32_t lastSeq = 0;
         uint8_t  fid = 0;
         uint32_t framePts = 0;
@@ -896,16 +930,19 @@ public:
                 } else {
                     openCam = UINT32_MAX;
                 }
-                frameOff = kUvcFrameBytes;
+                frameOff = kUvcLargeBytes;
                 lastSeq = 0;
             }
 
-            if (frameOff >= kUvcFrameBytes) {
-                // Grab next debayered 1280x720 YUY2 frame from SM8650 CamSS
+            if (frameOff >= frameBytes) {
+                const bool large = commitState[qr.camIdx].bFrameIndex == 2u;
+                frameBytes = large ? kUvcLargeBytes : kUvcFrameBytes;
+                if (large) gUvcStats.largeFrames++;
+                // Grab next debayered YUY2 frame from SM8650 CamSS
                 if (openCam < kOpdCamCount) {
-                    (void)opd2404_camera_stream_grab_yuy2(openCam, yuy2Buf, &lastSeq);
+                    (void)opd2404_camera_stream_grab_yuy2(openCam, yuy2Buf, &lastSeq, large);
                 } else {
-                    for (size_t i = 0; i < kUvcFrameBytes; i += 2) {
+                    for (size_t i = 0; i < frameBytes; i += 2) {
                         yuy2Buf[i] = 0x20u; yuy2Buf[i + 1] = 0x80u;
                     }
                 }
@@ -919,9 +956,9 @@ public:
             IOMemoryDescriptor *buf = uvc_req_get_buffer(qr.req);
             const uint32_t reqLen = uvc_req_get_io_length(qr.req);
             const uint32_t maxChunk = (reqLen > 12u) ? (reqLen - 12u) : 0u;
-            const uint32_t rem = kUvcFrameBytes - frameOff;
+            const uint32_t rem = frameBytes - frameOff;
             const uint32_t payload = rem < maxChunk ? rem : maxChunk;
-            const bool isEof = (frameOff + payload >= kUvcFrameBytes);
+            const bool isEof = (frameOff + payload >= frameBytes);
 
             uint8_t hdr[12]{};
             hdr[0] = 12u;
@@ -1111,7 +1148,7 @@ extern "C" size_t opd2404_uvc_report(char *dst, size_t cap)
     const unsigned long p0Pwr = (gUvcController && gUvcController->ports[0]) ? gUvcController->ports[0]->getPowerState() : 99ul;
     int n = snprintf(dst, cap,
         "uvc: stage=%u pwr=%lu/%lu prc=0x%x/0x%x rrc=0x%x/0x%x drc=0x%x/0x%x ports=%u devs=%u pipes=%u "
-        "ctrl=%u/%u probe=%u commit=%u bulk=%u frames=%u aborts=%u open=%u close=%u "
+        "ctrl=%u/%u probe=%u commit=%u bulk=%u frames=%u (1080p %u) aborts=%u open=%u close=%u "
         "c0=(0x%llx,%u->%u,0x%x) c1=(0x%llx,%u->%u,0x%x)\n",
         gUvcStats.stage, hcPwr, p0Pwr,
         unsigned(gUvcStats.hcPwrRc), unsigned(gUvcStats.p0PwrRc),
@@ -1119,7 +1156,7 @@ extern "C" size_t opd2404_uvc_report(char *dst, size_t cap)
         unsigned(gUvcStats.d0PwrRc), unsigned(gUvcStats.d1PwrRc),
         gUvcStats.portsCreated, gUvcStats.devicesCreated, gUvcStats.pipesCreated,
         gUvcStats.ctrlReqs, gUvcStats.ctrlDone, gUvcStats.uvcProbeReqs, gUvcStats.uvcCommitReqs,
-        gUvcStats.bulkReqs, gUvcStats.bulkFramesSent, gUvcStats.bulkAborts,
+        gUvcStats.bulkReqs, gUvcStats.bulkFramesSent, gUvcStats.largeFrames, gUvcStats.bulkAborts,
         gUvcStats.streamOpens, gUvcStats.streamCloses,
         (unsigned long long)gUvcStats.lastSetup[0], gUvcStats.lastIoLen[0], gUvcStats.lastXfer[0], unsigned(gUvcStats.lastSt[0]),
         (unsigned long long)gUvcStats.lastSetup[1], gUvcStats.lastIoLen[1], gUvcStats.lastXfer[1], unsigned(gUvcStats.lastSt[1]));

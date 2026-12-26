@@ -9,6 +9,11 @@
 #include <mach/kmod.h>
 #include "PadBattery.h"
 
+// The gauge's count of charge cycles, 0 when it gives none.
+static uint32_t cyclesOf(const int32_t *v, uint32_t valid) {
+    return (valid & (1u << CycleCount)) && v[CycleCount] > 0 ? static_cast<uint32_t>(v[CycleCount]) : 0;
+}
+
 class AppleSmartBatteryPack : public IOService {
     OSDeclareDefaultStructors(AppleSmartBatteryPack)
 public:
@@ -41,7 +46,7 @@ public:
         setProperty("MaximumCapacityPercent", maxPct, 32);
         setProperty("Voltage", mv, 32);
         setProperty("AverageCurrent", static_cast<uint64_t>(static_cast<int64_t>(ma)), 32);
-        setProperty("CycleCount", 0ULL, 32);
+        setProperty("CycleCount", cyclesOf(v, valid), 32);
         setProperty("BatteryInstalled", v[Present] == 1);
         setProperty("FullyCharged", v[Present] == 1 && v[Status] == 4);
         setProperty("PermanentFailureStatus", 0ULL, 32);
@@ -50,7 +55,7 @@ public:
                 if (OSNumber *n = OSNumber::withNumber(val, 32)) { bd->setObject(k, n); n->release(); }
             };
             if (OSString *s = OSString::withCString("OPDE04F9D16")) { bd->setObject("Serial", s); s->release(); }
-            putU32("CycleCount", 0);
+            putU32("CycleCount", cyclesOf(v, valid));
             putU32("DesignCapacity", designCap);
             putU32("AppleRawMaxCapacity", fullCap);
             putU32("NominalChargeCapacity", fullCap);
@@ -133,7 +138,7 @@ public:
         if (v[Temperature] >= -4000 && v[Temperature] <= 12000)
             number("Temperature", static_cast<uint32_t>((v[Temperature] + 27315) / 10));
         if (valid & (1u << UsbLimit)) setExternalChargeCapable(online && v[UsbLimit] > 0);
-        number("CycleCount", 0);
+        number("CycleCount", cyclesOf(v, valid));
         number("BatteryPackCount", 1);
         string("Serial", "OPDE04F9D16");
         string("BatterySerialNumber", "OPDE04F9D16");
@@ -142,7 +147,7 @@ public:
                 if (OSNumber *n = OSNumber::withNumber(val, 32)) { bd->setObject(k, n); n->release(); }
             };
             if (OSString *s = OSString::withCString("OPDE04F9D16")) { bd->setObject("Serial", s); s->release(); }
-            putU32("CycleCount", 0);
+            putU32("CycleCount", cyclesOf(v, valid));
             if (designCap) putU32("DesignCapacity", designCap);
             if (fullCap) {
                 putU32("AppleRawMaxCapacity", fullCap);

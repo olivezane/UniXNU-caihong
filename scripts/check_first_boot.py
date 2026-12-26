@@ -144,6 +144,8 @@ def main():
              "Fastboot": [ROOT / "out/power-caihong/fastboot-app/Library/Application Support/UniXNU/Fastboot/Fastboot.app/Contents/MacOS/Fastboot"],
              "unixnu-absentd": [ROOT / "out/power-caihong/absentd/bin/unixnu-absentd"],
              "org.unixnu.startup.plist": [ROOT / "package/startup/org.unixnu.startup.plist"],
+             "hardware-log.sh": [ROOT / "package/hardware-log/hardware-log.sh"],
+             "org.unixnu.hardware-log.plist": [ROOT / "package/hardware-log/org.unixnu.hardware-log.plist"],
              "power-guard.sh": [ROOT / "package/power-guard/power-guard.sh"]}
     for name, sources in parts.items():
         inside = [sha(data) for path, data in files.items() if path.endswith("/" + name)]

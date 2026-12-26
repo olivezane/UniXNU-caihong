@@ -15,12 +15,13 @@ enum : uint32_t {
     kOpdCamOutWidth  = 1280u,
     kOpdCamOutHeight = 720u,
     kOpdCamOutYuy2Bytes = kOpdCamOutWidth * kOpdCamOutHeight * 2u,
+    kOpdCamLargeYuy2Bytes = 1920u * 1080u * 2u,
 };
 
 void   opd2404_camera_start(void);
 bool   opd2404_camera_is_present(uint32_t camIdx);
 int    opd2404_camera_stream_open(uint32_t camIdx);
-int    opd2404_camera_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2, uint32_t *outSeq);
+int    opd2404_camera_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2, uint32_t *outSeq, bool large);
 void   opd2404_camera_stream_close(uint32_t camIdx);
 int    opd2404_camera_capture_test(int sensorSel);
 const void *opd2404_camera_snapshot_buf(size_t *outLen);

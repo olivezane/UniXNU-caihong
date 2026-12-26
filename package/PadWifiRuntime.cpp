@@ -26,6 +26,9 @@ extern "C" void sheng_wifi_net_start(const uint8_t *);
 extern "C" void sheng_wifi_wake(void);
 extern "C" void nwk_nw_wifi_rx_state(char *, int);
 extern "C" void nwk_nw_wifi_ring_state(char *, int);
+extern "C" void opd2404_wifi_offer(char *, int);
+extern "C" void nw_wifi_power_save(int);
+extern "C" int nw_wifi_power_save_state(unsigned *, int *);
 extern "C" void opd2404_wifi_notify_link_lost(int) __attribute__((weak_import));
 extern "C" bool opd2404_wifi_retrain_pci(void) __attribute__((weak_import));
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
@@ -58,7 +61,7 @@ unsigned countryGetsOk, countryGetsFailed, countryGetLength;
 int apiJoinError;
 int runtimeResult;
 char startupMessage[144];
-char dpRxState[240], dpTxReasons[160], dpRingState[200], dpLinkState[128];
+char dpRxState[240], dpTxReasons[160], dpRingState[200], dpLinkState[128], linkOffer[200];
 char dpFailDump[640], dpStallDump[640];
 unsigned stallRecoveries, bootRetries;
 constexpr unsigned kBootMsgCap = 64;
@@ -126,7 +129,10 @@ void snapshotDpState() {
     char rx[sizeof(dpRxState)]{};
     char tx[sizeof(dpTxReasons)]{};
     char ring[sizeof(dpRingState)]{};
-    char link[sizeof(dpLinkState)]{};
+    char link[sizeof(dpLinkState)]{}, offer[sizeof(linkOffer)]{};
+    opd2404_wifi_offer(offer, sizeof(offer));
+    // Each change once in the kept messages: a slow link can be explained afterwards too.
+    if (offer[0] && strcmp(offer, linkOffer)) native_wifi_logf(6, "wifi: %.150s", offer);
     nwk_nw_wifi_rx_state(rx, sizeof(rx));
     nw_wifi_tx_reasons(tx, sizeof(tx));
     nwk_nw_wifi_ring_state(ring, sizeof(ring));
@@ -136,6 +142,7 @@ void snapshotDpState() {
     memcpy(dpTxReasons, tx, sizeof(dpTxReasons));
     memcpy(dpRingState, ring, sizeof(dpRingState));
     memcpy(dpLinkState, link, sizeof(dpLinkState));
+    memcpy(linkOffer, offer, sizeof(linkOffer));
     __atomic_add_fetch(&dpSnapGen, 1u, __ATOMIC_RELEASE);
 }
 
@@ -339,7 +346,22 @@ static unsigned formatWifiReport(char *text, size_t room, bool consumeLogs, unsi
             if (bytes <= 0 || size_t(bytes) >= room - used) break;
             used += bytes; ++nextMessage;
         }
-    } else if (count) {
+        return used;
+    }
+    {
+        char offer[sizeof(linkOffer)]{};
+        const unsigned gen = __atomic_load_n(&dpSnapGen, __ATOMIC_ACQUIRE);
+        if (!(gen & 1)) memcpy(offer, linkOffer, sizeof(offer));
+        if (gen != __atomic_load_n(&dpSnapGen, __ATOMIC_ACQUIRE)) offer[0] = 0;
+        offer[sizeof(offer) - 1] = 0;
+        unsigned lost = 0; int result = 0;
+        const int saving = stage >= 4 ? nw_wifi_power_save_state(&lost, &result) : 0;
+        const int bytes = snprintf(text + used, room - used, "OPD2404 ath12k link: power_save=%d lost=%u result=%d %s\n",
+                                   saving, lost, result, offer);
+        if (bytes > 0 && size_t(bytes) < room - used) used += bytes;
+        else text[used] = 0;
+    }
+    if (count) {
         unsigned start = count > maxRecentLogs ? count - maxRecentLogs + 1 : 1;
         if (count >= kBootMsgCap && start <= count - kBootMsgCap) start = count - (kBootMsgCap - 1);
         for (unsigned seq = start; seq <= count; ++seq) {
@@ -359,6 +381,14 @@ extern "C" unsigned opd2404_wifi_report(char *text, size_t room) {
 }
 extern "C" unsigned opd2404_wifi_sysctl_report(char *text, size_t room) {
     return formatWifiReport(text, room, false, 24);
+}
+// The radio sleeps between beacons while nothing is sent. 0 off, 1 on, 2 given up after three lost links; -1: no radio.
+extern "C" int opd2404_wifi_ps_get(void) {
+    return __atomic_load_n(&runtimeStage, __ATOMIC_ACQUIRE) >= 4 ? nw_wifi_power_save_state(nullptr, nullptr) : -1;
+}
+extern "C" int opd2404_wifi_ps_set(int on) {
+    if (__atomic_load_n(&runtimeStage, __ATOMIC_ACQUIRE) < 4) return ENODEV;
+    nw_wifi_power_save(on); sheng_wifi_wake(); return 0;
 }
 // One kept line; the first one held is count - 511. Zero: not held (any more).
 extern "C" unsigned opd2404_wifi_log_count(void) { return __atomic_load_n(&wifiLogCount, __ATOMIC_ACQUIRE); }
@@ -521,6 +551,9 @@ extern "C" void opd2404_wifi_start() {
     unsigned stallStage = 0;
     uint64_t stallDeadline = 0;
     int prevResult = 0;
+    int powerSave = 1;
+    PE_parse_boot_argn("opd2404-wifi-ps", &powerSave, sizeof(powerSave));
+    nw_wifi_power_save(powerSave != 0);
     msiProgramAndAttach();
     for (;;) {
         maybeActivateMsiMode();

@@ -75,5 +75,53 @@ int main() {
         for (int i = 0; i < 20; ++i) convert(t, raw.data(), 3264, 2448, 4080, s, soften, false, out.data(), m);
         printf("%s: %.1f ms a frame here\n", soften ? "four cells" : "one cell", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 20);
     }
+    // 1080p against 720p: the same scene must have the same colours and lead to the same exposure, in both kinds of light.
+    static Large large;
+    std::vector<uint8_t> big(kLargeWidth * kLargeHeight * 2 + 1, 0xa5);
+    for (int rear = 0; rear < 2; ++rear) for (int soften = 0; soften < 2; ++soften) {
+        const uint32_t w = rear ? 1920 : 3264, h = rear ? 1080 : 2448, stride = w * 5 / 4;
+        const Scene scene = {600.0, 256.0 / (rear ? 640 : 430), 256.0 / (rear ? 700 : 400)};
+        Settings a = {1200, 128, 256, rear ? kRearRed : kFrontRed, rear ? kRearBlue : kFrontBlue}, b = a;
+        const auto frame = shoot(scene, a, w, h, stride, 5);
+        Measured one{}, two{};
+        prepare(t, curve, w, !rear);
+        prepareLarge(large, w, !rear);
+        convert(t, frame.data(), w, h, stride, a, soften, rear, out.data(), one);
+        convertLarge(t, large, frame.data(), w, h, stride, a, soften, rear, big.data(), two);
+        assert(big.back() == 0xa5);
+        double small[3] = {}, wide[3] = {};
+        for (uint32_t y = 0; y < 720; ++y) for (uint32_t x = 0; x < 1280; x += 2) {
+            const uint8_t *p = &out[(y * 1280 + x) * 2];
+            small[0] += (p[0] + p[2]) / 2.0; small[1] += p[1]; small[2] += p[3];
+        }
+        for (uint32_t y = 0; y < 1080; ++y) for (uint32_t x = 0; x < 1920; x += 2) {
+            const uint8_t *p = &big[(y * 1920 + x) * 2];
+            wide[0] += (p[0] + p[2]) / 2.0; wide[1] += p[1]; wide[2] += p[3];
+        }
+        for (int i = 0; i < 3; ++i) { small[i] /= 720 * 640; wide[i] /= 1080 * 960; assert(std::fabs(small[i] - wide[i]) < 3); }
+        printf("1080p %s %s: y %.1f/%.1f u %.1f/%.1f v %.1f/%.1f green %u/%u\n", rear ? "rear" : "front", soften ? "dim" : "bright",
+               small[0], wide[0], small[1], wide[1], small[2], wide[2], one.green, two.green);
+        assert(std::abs(int(one.green) - int(two.green)) < int(one.green / 10 + 32));
+        adjust(a, one, 3100, rear);
+        adjust(b, two, 3100, rear);
+        assert(a.exposure == b.exposure && a.gain == b.gain && std::abs(int(a.red) - int(b.red)) < 12);
+    }
+    {   // detail: stripes two sensor pixels wide are kept at 1080p; the pattern of the sensor itself is not
+        std::vector<uint8_t> stripes(2400 * 1080), flat(2400 * 1080, 120);
+        for (uint32_t y = 0; y < 1080; ++y) for (uint32_t x = 0; x < 1920; ++x) stripes[y * 2400 + (x >> 2) * 5 + (x & 3)] = (x & 2) ? 160 : 40;
+        Settings s = {1200, 128, 256, 256, 256}; Measured m{};
+        prepare(t, curve, 1920, false); prepareLarge(large, 1920, false);
+        const auto swing = [&] { int low = 255, high = 0; for (uint32_t x = 8; x < 64; ++x) { const int v = big[(540 * 1920 + x) * 2]; low = std::min(low, v); high = std::max(high, v); } return high - low; };
+        convertLarge(t, large, stripes.data(), 1920, 1080, 2400, s, false, true, big.data(), m);
+        assert(swing() > 40);
+        convertLarge(t, large, flat.data(), 1920, 1080, 2400, s, false, true, big.data(), m);
+        assert(swing() == 0);
+    }
+    prepare(t, curve, 3264, true); prepareLarge(large, 3264, true);
+    for (int soften = 0; soften < 2; ++soften) {
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 20; ++i) convertLarge(t, large, raw.data(), 3264, 2448, 4080, s, soften, false, big.data(), m);
+        printf("1080p %s: %.1f ms a frame here\n", soften ? "four cells" : "own place", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 20);
+    }
     puts("ok");
 }

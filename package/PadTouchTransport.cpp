@@ -11,10 +11,13 @@
 #include <libkern/crypto/sha2.h>
 #include <libkern/OSByteOrder.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include "PadPlatformLock.h"
 #include "PadQupSerialVote.h"
+#include "PadTouchGpi.h"
 extern "C" {
 #include "GeniSpi.h"
 #include "NvtProtocol.h"
@@ -123,7 +126,9 @@ void inspect(TouchTransport &s)
     s.voteBefore = readRegister(base(vote), 8);
     if (s.voteBefore == UINT32_MAX) { s.result = -19; return; }
     constexpr uint32_t clocks = (0xfu << 18) | (1u << 26);
-    writeRegister(base(vote), 8, s.voteBefore | clocks);
+    auto *votes = reinterpret_cast<volatile uint32_t *>(reinterpret_cast<uintptr_t>(base(vote)) + 8);
+    s.voteBefore = padUpdateQupSerialVotes(votes, clocks, clocks);
+    if (s.voteBefore == UINT32_MAX) { s.result = -19; return; }
     s.voteHeld = readRegister(base(vote), 8);
     mark(2);
     bool running = false;
@@ -169,7 +174,7 @@ void inspect(TouchTransport &s)
     // Only the bits acquired by this observation are released.
     const uint32_t acquired = clocks & ~s.voteBefore;
     if (acquired)
-        writeRegister(base(vote), 8, readRegister(base(vote), 8) & ~acquired);
+        (void)padUpdateQupSerialVotes(votes, acquired, 0);
 }
 
 #include "PadTouchGpio.inc"
@@ -252,6 +257,10 @@ extern "C" unsigned opd2404_touch_report(char *text, size_t size, bool includeHa
         __atomic_load_n(&padTouchTimeouts, __ATOMIC_RELAXED), __atomic_load_n(&padTouchPolls, __ATOMIC_RELAXED));
     if (extra <= 0 || static_cast<size_t>(extra) >= size - n) return n;
     n += extra;
+    const int engine = padGpiReport(text + n, size - n);
+    if (engine > 0 && static_cast<size_t>(engine) < size - n) n += engine;
+    const int spared = snprintf(text + n, size - n, " reloads_spared=%u", __atomic_load_n(&padTouchReloadsSpared, __ATOMIC_RELAXED));
+    if (spared > 0 && static_cast<size_t>(spared) < size - n) n += spared;
     n += opd2404_digitizer_report(text + n, size - n);
     if (static_cast<size_t>(n + 1) < size) { text[n++] = '\n'; text[n] = 0; }
     return n;

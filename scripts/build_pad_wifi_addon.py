@@ -78,7 +78,12 @@ def station_service(out, owner_trust, extra_hashes=()):
                # Notes why the tablet started again.
                ("Library/Application Support/UniXNU/Startup/startup.sh", 0o644, (ROOT / "package/startup/startup.sh").read_bytes()),
                ("Library/LaunchDaemons/org.unixnu.startup.plist", 0o644,
-                (ROOT / "package/startup/org.unixnu.startup.plist").read_bytes())]
+                (ROOT / "package/startup/org.unixnu.startup.plist").read_bytes()),
+               # Keeps what the drivers say about themselves.
+               ("Library/Application Support/UniXNU/HardwareLog/hardware-log.sh", 0o644,
+                (ROOT / "package/hardware-log/hardware-log.sh").read_bytes()),
+               ("Library/LaunchDaemons/org.unixnu.hardware-log.plist", 0o644,
+                (ROOT / "package/hardware-log/org.unixnu.hardware-log.plist").read_bytes())]
     return entries, signature, {"path": str(trust.relative_to(ROOT)), "sha256": hashlib.sha256(trust.read_bytes()).hexdigest()}
 
 

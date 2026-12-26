@@ -19,7 +19,7 @@ def stage(destination: Path, tests: bool = False) -> Path:
         fresh = Path(scratch) / "module"
         shutil.copytree(MODULE, fresh, ignore=lambda folder, names: {"out", "deps"} & set(names) if Path(folder) == MODULE else set())
         for patch in sorted(PATCHES.glob("*.patch")):
-            if patch.name.startswith("90-") and not tests:
+            if patch.name.startswith("9") and not tests:
                 continue
             subprocess.run(["patch", "--silent", "--batch", "--fuzz=0", "-p1", "-d", fresh, "-i", patch], check=True)
         wanted = {p.relative_to(fresh) for p in fresh.rglob("*") if p.is_file()}

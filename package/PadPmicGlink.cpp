@@ -68,8 +68,9 @@ constexpr Property properties[] = {{kUsbGet,0},{kBatteryGet,0},{kBatteryGet,2},{
     {kBatteryGet,7},{kBatteryGet,9},{kBatteryGet,14},{kBatteryGet,12},{kUsbGet,1},{kUsbGet,3},
     {kUsbGet,5},{kBatteryGet,17},{kUsbGet,4},{kBatteryGet,24},{kBatteryGet,1},{kBatteryGet,3},
     {kUsbGet,7},{kBatteryGet,16},{kUsbGet,2},{kUsbGet,13},{kUsbGet,14},{kBatteryGet,8},
-    {kUsbGet,kUsbPropTypecCcOri},{kUsbGet,kUsbPropCidStatus},{kUsbGet,kUsbPropTypecMode}};
+    {kUsbGet,kUsbPropTypecCcOri},{kUsbGet,kUsbPropCidStatus},{kUsbGet,kUsbPropTypecMode},{kBatteryGet,15}};
 static_assert(sizeof(properties) / sizeof(properties[0]) == FieldCount, "battery field count");
+static_assert(kOwner == PadBatteryGauge::request[0]);
 struct Session {
     QcomGlink link;
     uint8_t buffers[8 * 1024];
@@ -82,6 +83,8 @@ struct Session {
     int cursor;
     int gaugeResult;
     bool waiting;
+    bool useLegacyCycles;
+    PadBatteryGauge::Neighbours gauge;
     bool changed;
     // Fast-charging + OTG/DRP SET command queue & state (serialized with GET polls on caihong-pmic-glink).
     SetCmd cmdQueue[16];
@@ -132,6 +135,8 @@ struct PowerTrace {
     GprSpfProbe spf;
     int gaugeResult;
     PadBatteryReading reading;
+    bool legacyCycles;
+    PadBatteryGauge::Neighbours gauge;
     PadChargerState chg;
     uint8_t otgEnabled;
     uint8_t otgOnline;
@@ -516,6 +521,7 @@ void evaluateFastCharge(Session *s, const PadBatteryReading &r) {
 void state(void *ctx, QcomGlinkChannel *, int up) {
     auto *s = static_cast<Session *>(ctx);
     s->waiting = false; s->cursor = -2; s->gaugeResult = -1; s->changed = true; s->reading = {};
+    s->useLegacyCycles = false;
     s->cmdHead = s->cmdTail = 0;
     s->cmdWaiting = false;
     resetFastChargeSession(s);
@@ -665,8 +671,16 @@ void receive(void *ctx, QcomGlinkChannel *, const uint8_t *data, uint32_t bytes)
         }
         return;
     }
+    if (!s->waiting || s->cursor >= FieldCount) return;
+    if (s->cursor == CycleCount && !s->useLegacyCycles) {
+        if (header[1] != 1 || header[2] != PadBatteryGauge::request[2]) return;
+        s->useLegacyCycles = !PadBatteryGauge::decode(data, bytes, s->reading, s->gauge);
+        s->waiting = false;
+        ++s->cursor;
+        return;
+    }
     uint32_t msg[6];
-    if (bytes != sizeof(msg) || !s->waiting || s->cursor >= FieldCount) return;
+    if (bytes != sizeof(msg)) return;
     memcpy(msg, data, sizeof(msg));
     const auto &p = s->cursor < 0 ? gaugeInit : properties[s->cursor];
     if (msg[0] != kOwner || msg[1] != 1 || msg[2] != p.op || msg[3] != p.id) return;
@@ -1018,7 +1032,11 @@ int run(Session *s) {
                 }
             }
         } else if (channel->up && now >= nextPoll) {
-            if (s->waiting && now >= deadline) { s->waiting = false; ++s->cursor; }
+            if (s->waiting && now >= deadline) {
+                if (s->cursor == CycleCount) s->useLegacyCycles = true;
+                s->waiting = false;
+                ++s->cursor;
+            }
             if (s->cursor == FieldCount) {
                 const bool online = (s->reading.valid & (1u << Online)) && s->reading.value[Online] == 1;
                 if (qcom_dwc3_vbus && (s->reading.valid & (1u << Online))) {
@@ -1076,6 +1094,8 @@ int run(Session *s) {
                     : ((s->cmdHead != s->cmdTail) ? 1000u : ((online || needBoost) ? 5000u : 10000u));
                 IOLockLock(traceLock);
                 trace.reading = s->reading;
+                trace.legacyCycles = s->useLegacyCycles;
+                trace.gauge = s->gauge;
                 trace.chg = s->chg;
                 trace.published = published;
                 trace.otgEnabled = wantOtg ? 1u : 0u;
@@ -1094,7 +1114,11 @@ int run(Session *s) {
             } else if (!s->waiting) {
                 uint32_t request[7] = {kOwner, 2, 0x04}; // BC_SET_NOTIFY_REQ
                 unsigned bytes = sizeof(request);
-                if (s->cursor != -2) {
+                // Replace only the last GET. No extra request or retry in a charging poll.
+                if (s->cursor == CycleCount && !s->useLegacyCycles) {
+                    bytes = sizeof(PadBatteryGauge::request);
+                    memcpy(request, PadBatteryGauge::request, bytes);
+                } else if (s->cursor != -2) {
                     const auto &p = s->cursor < 0 ? gaugeInit : properties[s->cursor];
                     request[1] = 1; request[2] = p.op; request[4] = p.id;
                     request[5] = s->cursor < 0 ? 1u : 0u;
@@ -1351,7 +1375,7 @@ extern "C" unsigned opd2404_pmic_report(char *out, size_t room) {
         "batt_uv=%d batt_ua=%d uah=%d temp=%d usb_uv=%d usb_vmax=%d usb_ua=%d icl_ua=%d max_ua=%d "
         "enabled=%d health=%d type=%d gauge=%d adapter=%d subtype=%d collapse=%d fv=%d published=%u "
         "fastchg=%u mode=%u hv=%u therm_susp=%u pd_mv=%u qc_mv=%u fv_set=%u tgt_icl=%u app_icl=%u "
-        "tgt_fcc=%u app_fcc=%u ceil_icl=%u cmd=%u/%u/%u/%u last=%x:%u=%u(rc=%d) "
+        "tgt_fcc=%u app_fcc=%u ceil_icl=%u batt_cycles=%d cc_source=%s gauge_left=%d gauge_full=%d gauge_health=%d charger_cycle=%d cmd=%u/%u/%u/%u last=%x:%u=%u(rc=%d) "
         "otg(en=%u,on=%u,boost=%u/%u,cid=%d,tc=%d,cc=%d,ntf=%u/%u,lastn=0x%x,rearm=%u)\n",
         stage, t.up, t.rx, t.tx, t.cycles, t.reading.valid, v[Online], v[Status], v[Capacity],
         v[Voltage], v[Current], v[Charge], v[Temperature], v[UsbVoltage], v[UsbVoltageMax],
@@ -1359,7 +1383,8 @@ extern "C" unsigned opd2404_pmic_report(char *out, size_t room) {
         t.gaugeResult, v[AdapterType], v[AdapterSubtype], v[VbusCollapse], v[BatteryVoltageMax],
         t.published, c.fastchgEnabled, c.mode, c.hvStage, c.thermalSuspended, c.pdRequestedMv,
         c.qcRequestedMv, c.appliedFvMv, c.targetIclUa, c.appliedIclUa, c.targetFccUa, c.appliedFccUa,
-        c.collapseCeilingUa, c.cmdSent, c.cmdOk, c.cmdErr, c.cmdTimeout, c.lastSetOp, c.lastSetId,
+        c.collapseCeilingUa, (t.reading.valid & (1u << CycleCount)) ? v[CycleCount] : -1,
+        t.legacyCycles ? "fallback" : "oem", t.gauge.left, t.gauge.full, t.gauge.health, t.gauge.chargerCycle, c.cmdSent, c.cmdOk, c.cmdErr, c.cmdTimeout, c.lastSetOp, c.lastSetId,
         c.lastSetVal, c.lastSetRc,
         t.otgEnabled, t.otgOnline, t.vbusBoostOn, t.vbusBoostCmdCount, v[CidStatus], v[TypecMode],
         v[TypecCcOrientation], t.otgNotifyCount, t.cidNotifyCount, t.lastNotifyCode, t.otgRearmCount);

@@ -12,7 +12,9 @@
 | 从内存试用 | `build_ram_boot.py`、`PAD_RAM_PAYLOAD`、`PadInitrdDxe.c` | `ram-boot.img` 自带内核和附加包，不写平板；启动头用版本 3 |
 | 一次编译全部 | `build_first_boot.sh`、`check_first_boot.py`、`build_base_addon.py` | 含 `--system`（换 macOS 版本）；信任清单按 `board.toml` 的版本生成 |
 | 卡住时报告 | `PadStuck.h`、`PadStuckReport.inc` | 只在内存启动用的固件里。30 秒起在屏幕上写出停在哪个模块，120 秒后重启回 fastboot |
-| 连续启动测试 | `--boot-loop`、`tablet_boot_loop.py` | 反复启动固件，不进 macOS |
+| 连续启动测试 | `--boot-loop`、`tablet_boot_loop.py` | 反复启动固件，不进 macOS。`--loop-short` 只启动到 `ScmDxeCompat`，`--fast-tick` 加快时钟中断 |
+| 没人处理的中断先关掉 | `opd2404-gic-unhandled-interrupt.patch`（`ArmGicV3Dxe.c`） | 对照测试各启动一次：没有它卡住，有它走完；还没做连续启动。原厂 `IPCCDxe`（`+0x3b40`）收到中断先关掉再处理；它的处理函数登记在 XBL 里，在我们的固件中不会运行，中断会一直重来。关：`--keep-unhandled-irq`，只用于测试 |
+| 主动触发核间通信中断 | `--self-ping`（`PadStuckReport.inc`） | 仅测试镜像。用 `live.dts` 的 `ipcc-self-ping-apss`，屏幕写出中断 261 的状态 |
 | 去掉 `-v`、`vc-text=1` | `board.toml` | 它们让启动慢到几分钟 |
 | 不因断网重启 | `PadUfsBootTrace.inc`（`resetWithoutWifi`） | 他的版本 60 秒没有 Wi-Fi 就重启平板 |
 | 从原厂全量包解分区并核对哈希 | `scripts/extract_stock_ota.py` | 查原厂做法用，只读全量包，不影响镜像 |
@@ -31,8 +33,9 @@
 | 重启原因 | `PadLastReset.inc`、`PadPowerLog.h`、`package/startup/` | `hw.opd2404_last_reset`，每次开机记进 `/private/var/log/unixnu-last-reset.log` |
 | 点一下进 fastboot | `package/fastboot-app/`、`PadFastboot.inc` | 倒计时 5 秒后正常重启。管理员账户即可 |
 | 远程登录 | `package/remote-login/`、`tablet_ssh.sh` | 只认密钥 `.cache/ssh/tablet` |
-| 芯片随机数 | `PadRandom.h`、`PadRandom.inc` | **未上机。** 镜像里的种子每次相同，开机时补一次真随机数。关：`opd2404-random=0` |
-| 硬件日志 | `package/hardware-log/`、`tablet_logs.sh` | **未上机。** 每次开机一个文件，在 `/private/var/log/unixnu-hardware/` |
+| 芯片随机数 | `PadRandom.h`、`PadRandom.inc` | 镜像里的种子每次相同，开机时补一次真随机数。`touch-streams` 第 2 扇区确认 256 字节、结果正常。关：`opd2404-random=0` |
+| USB 只读取硬件日志 | `scripts/pad_hardware_log.py`、`scripts/read_hardware_log.py` | 只读 Linux 下按 Data 的范围读取 APFS，取最新一份启动日志。本机实测 `touch-streams` 没有目录，`log-steps` 成功取回日志，读到第 5 分钟 |
+| 硬件日志 | `package/hardware-log/`、`tablet_logs.sh` | `touch-streams` 的数据卷里没找到采样目录。对照版 `log-steps` 在服务启动 75 秒后采样，首轮每项前写标记并请求同步。实测首轮完成，用时 5 秒。还原时撤销首轮标记和延时调整，原为 30 秒 |
 
 ## 显示
 
@@ -83,8 +86,10 @@
 | 接受本机触摸固件 | `PadTouchGpio.inc` | 版本 0x1d，他的是 0x1e |
 | 蓝牙键盘 | `PadBluetoothHciShim.inc`、`PadPogoHid.inc`、`package/coverd/` | 连接参数；不再把按键写进日志 |
 | 按住电源键时不报音量键 | `PadPowerButton.cpp` | 否则强制重启时音量会跑到 100 |
-| 触摸走 SPI + DMA | `PadTouchGpi.h`、`PadTouchGpiWire.inc` | **未上机。** 出错就退回原来的引脚方式。关：`opd2404-touch-gpi=0` |
-| 熄屏时不多装一次触摸固件 | `PadTouchTransport.cpp` | **未上机** |
+| 触摸走 SPI + DMA | `PadTouchGpi.h`、`PadTouchGpiWire.inc` | 补齐原厂 `live.dts` 的 `qupv3_1_geni_se@ac0000` 数据流 `0xa3` 后，`touch-streams` 记录了 425 次传输，失败 0 次，探测固件 187 ms、主固件 172 ms。进桌面后仍重启，原因待查。`log-steps` 两次唤醒都成功，累计 7890 次传输，失败 0 次，跳过两次多余加载。引擎设置按原厂 `spi-msm-geni.ko` 的仅 DMA 路径。出错就退回原来的引脚方式。关：`opd2404-touch-gpi=0` |
+| 触摸启动逐步写盘 | `PadUfsBootTrace.inc` 的 `opd2404_touch_step` | 12-26 有效：指出停在第 31 步。只在第一次设置时写，约 15 次 |
+| 背光改共用时钟时拿锁 | `PadBacklight.cpp`、`PadTouchTransport.cpp` | 已随触摸驱动上机，没单测并发。否则可能抹掉别的驱动刚打开的时钟 |
+| 熄屏时不多装一次触摸固件 | `PadTouchTransport.cpp` | 两次亮屏后很快能滑动，未读到 `reloads_spared` 数值 |
 
 ## 待机、充电和 USB
 
@@ -94,7 +99,7 @@
 | 合套不唤醒、按键马上亮屏 | `PadSleep.cpp`、`PadPowerButton.cpp` | 已装上，效果还没有验证 |
 | 没电关机、闲置关屏 | `package/power-guard/` | 睡眠中定时醒来看电量；插着充电器时不自动待机。没电关机还没有验证 |
 | 供电请求用完就释放 | `PadUsbDwc3.cpp`、`PadAudio.cpp` | 否则视频驱动偶尔拿不到供电 |
-| 电池循环次数 | `PadBattery.cpp` | **未上机。** 原来写死 0 |
+| 电池循环次数 | `PadBattery.h`、`PadBattery.cpp`、`PadPmicGlink.cpp` | 本机读数是 0，2026-12-26 用同一条回复里的剩余容量、满充容量、健康度核对过位置（见 `HANDOFF.md`），原厂界面用的也是这个计数。另报 `gauge_left`、`gauge_full`、`gauge_health`、`charger_cycle`。按 `oplus_chg_v2.ko` 的 `oem_read_buffer` 和 `oplus_sm8350_get_batt_cc` 替换最后一次只读查询。无效回复或超时后，下轮起退回属性 15，通道重连前不重试。设 `useLegacyCycles` 初值为 true 可关闭。充电控制不变 |
 
 ## 网络（`patches/wifi/module/`，由 `pad_wifi_module.py` 打在副本上，不要改检出的源码）
 
@@ -102,6 +107,6 @@
 | --- | --- | --- |
 | 连过加密网络后能连开放网络 | `10-open-after-wpa.patch` | |
 | 企业网络登录 | `20-login.patch`、`PadWifiLogin.h` | WPA/WPA2 的 802.1X，由系统的 `eapolclient` 登录 |
-| 省电 | `30-power-save.patch` | **未上机。** 十分钟内断线三次就自己关掉。关：`opd2404-wifi-ps=0` 或 `hw.opd2404_wifi_ps=0` |
-| 链路信息 | `PadWifiOffer.h` | **未上机。** `hw.opd2404_wifi_status` 写路由器提供什么、实际用了什么 |
+| 省电 | `30-power-save.patch` | `log-steps` 三轮全量采样均开启，断线计数 0。十分钟内断线三次就自己关掉。关：`opd2404-wifi-ps=0` 或 `hw.opd2404_wifi_ps=0` |
+| 链路信息 | `PadWifiOffer.h` | `log-steps` 的 `hw.opd2404_wifi_status` 显示接入点提供 Wi-Fi 5、40 MHz，实用 40 MHz |
 | 驱动消息 | `hw.opd2404_wifi_log`、`wifi_record.sh` | 最近 512 条，换网络时也不丢 |

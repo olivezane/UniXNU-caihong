@@ -64,8 +64,29 @@ def main():
     parser.add_argument("--fat", type=Path, default=ROOT / "out/ufs-100g/unixnu-boot-graphics-console-trace.fat")
     parser.add_argument("--carrier", type=Path, default=ROOT / "out/first-boot/ram-carrier/boot.img")
     parser.add_argument("--output", type=Path, default=ROOT / "out/first-boot/ram-boot.img")
+    parser.add_argument("--ramdisk-of", type=Path, metavar="IMAGE", help="take the packed boot volume of this earlier image, unchanged, instead of --fat")
     args = parser.parse_args()
     uefi = ROOT / "sources/uefi-caihong"
+    if args.ramdisk_of:
+        data = args.ramdisk_of.read_bytes()
+        size, length, _, header = struct.unpack_from("<4I", data, 8)
+        start = 4096 + (size + 4095) // 4096 * 4096
+        if data[:8] != b"ANDROID!" or header != 1580 or data[start:start + 8] != ramdisk.MAGIC:
+            raise SystemExit("--ramdisk-of needs an image of this script")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=args.output.parent) as folder:
+            folder = Path(folder)
+            (folder / "kernel").write_bytes(kernel_section(args.carrier))
+            (folder / "ram.packed").write_bytes(data[start:start + length])
+            subprocess.run([sys.executable, uefi / "Resources/Scripts/mkbootimg.py", "--header_version", "3", "--kernel", folder / "kernel",
+                            "--ramdisk", folder / "ram.packed", "-o", folder / "boot.img"], check=True)
+            report = {"image_sha256": digest(folder / "boot.img"), "carrier_sha256": digest(args.carrier),
+                      "boot_loop": bool(json.loads(args.carrier.with_suffix(".json").read_text()).get("boot_loop")),
+                      "ramdisk_of_sha256": digest(args.ramdisk_of), "ramdisk_bytes": length, "ramdisk_sha256": digest(folder / "ram.packed")}
+            os.replace(folder / "boot.img", args.output)
+        args.output.with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n")
+        print(f"{args.output}: sha256 {report['image_sha256']}")
+        return
     tool = ramdisk.compressor(uefi, *(ROOT / "out/build").glob("*/*/*/*/tree"))
     env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -101,6 +122,7 @@ def main():
                         "--ramdisk", packed, "-o", pending], check=True)
         report = {"image_sha256": digest(pending), "bytes": pending.stat().st_size, "carrier_sha256": digest(args.carrier),
                   "source_fat_sha256": digest(args.fat), "ramdisk_bytes": packed.stat().st_size,
+                  "boot_loop": bool(json.loads(args.carrier.with_suffix(".json").read_text()).get("boot_loop")),
                   "files": {name: digest(folder / name) for name in ("ram.toml", *FILES)}}
         os.replace(pending, args.output)
     args.output.with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n")

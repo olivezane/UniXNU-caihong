@@ -83,7 +83,13 @@ ReadBdsState (VOID)
   return ARRAY_SIZE (mRequiredArchProtocols) + (mEndOfDxe ? 1 : 0);
 }
 #endif
-#if PAD_PROBE_UFS_FAT
+#if PAD_BOOT_LOOP
+#define PAD_LOADING_SECONDS   PAD_BOOT_LOOP   // time to copy the report from the screen
+#define PAD_DEADLINE_SECONDS  (PAD_BOOT_LOOP + 5)
+#elif PAD_RAM_PAYLOAD
+#define PAD_LOADING_SECONDS   120
+#define PAD_DEADLINE_SECONDS  125
+#elif PAD_PROBE_UFS_FAT
 #define PAD_DEADLINE_SECONDS  45
 #elif PAD_PROBE_RAMDISK_STATE || PAD_PROBE_UFS_READ
 #define PAD_DEADLINE_SECONDS  25
@@ -1452,7 +1458,7 @@ typedef enum {
   PadGptVerified
 } PAD_GPT_RESULT;
 
-STATIC UINTN
+STATIC UINTN __attribute__((unused))   // PAD_RAM_PAYLOAD does not read at the deadline
 ReadUfsGpt (VOID)
 {
   EFI_HANDLE                 *Handles;
@@ -1665,12 +1671,7 @@ SaveHandoffLog (EFI_EVENT Event, VOID *Context)
 STATIC EFI_GUID mHandoffWatchdogGuid = PAD_HANDOFF_WATCHDOG_GUID;
 
 #if PAD_RAM_PAYLOAD
-// Unpacking the kernel from the RAM disk takes longer than reading it from UFS. The firmware deadline still ends a hang.
-STATIC VOID EFIAPI
-KeepWatchdogWhileLoading (EFI_EVENT Event, VOID *Context)
-{
-  RefreshWatchdog ();
-}
+#include "PadStuckReport.inc"
 #endif
 
 #if PAD_PROBE_HANDOFF_WATCHDOG == 1
@@ -1802,6 +1803,14 @@ StartChargerAdsp (VOID)
 STATIC EFI_STATUS EFIAPI
 PrepareWatchedHandoff (VOID)
 {
+#if PAD_BOOT_LOOP
+  // Everything before the kernel has worked. Back to fastboot for the next round (scripts/tablet_boot_loop.py).
+#if PAD_SELF_PING
+  ShowMailboxResult ();
+#endif
+  RequestPsciReset ();
+  CpuDeadLoop ();
+#endif
 #if PAD_CHARGER_ADSP
   StartChargerAdsp ();
 #endif
@@ -1844,6 +1853,9 @@ PrepareWatchedHandoff (VOID)
     LogEntryTreeMemory ();
     LogAppsSmmuStream (0x60);
     ReadPadUfsBoot ();
+#if PAD_RAM_PAYLOAD
+    WriteRestartReason (mRestartReason);
+#endif
     return EFI_SUCCESS;
   }
   DEBUG ((DEBUG_ERROR, "OPD2404-PROBE: refusing kernel handoff without an armed watchdog\n"));
@@ -1915,7 +1927,9 @@ ProbePublishedUfs (EFI_EVENT Event, VOID *Context)
 STATIC VOID EFIAPI
 ProbeDeadline (EFI_EVENT Event, VOID *Context)
 {
-#if PAD_PROBE_RAMDISK_STATE == 1
+#if PAD_RAM_PAYLOAD
+  // No reading of UFS here: when UFS is what hangs, this handler would hang too, and the watchdog was refreshed for ever.
+#elif PAD_PROBE_RAMDISK_STATE == 1
   EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop;
   VOID *Interface;
   UINTN State = 0;
@@ -2052,11 +2066,22 @@ PadProbeResetEntry (EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 #endif
 #if PAD_RAM_PAYLOAD && PAD_PROBE_HANDOFF_WATCHDOG
   EFI_EVENT LoadingEvent;
+  PrepareStuckReport (SystemTable);
+  RestartIntoFastboot ();
   Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, KeepWatchdogWhileLoading, NULL, &LoadingEvent);
   if (!EFI_ERROR (Status)) {
     Status = gBS->SetTimer (LoadingEvent, TimerPeriodic, 5 * 10000000ULL);
   }
   DEBUG ((DEBUG_WARN, "OPD2404-PROBE: watchdog refresh while loading %r\n", Status));
+#if PAD_FAST_TICK
+  SetTick (PAD_FAST_TICK);
+#endif
+#if PAD_LOOP_SHORT
+  EFI_EVENT ShortEvent;
+  if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, RestartAfterScm, NULL, &ShortEvent))) {
+    gBS->SetTimer (ShortEvent, TimerPeriodic, 500000);
+  }
+#endif
 #endif
   Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, ReportGop, NULL,
                              &gEfiEventReadyToBootGuid, &ReadyEvent);
@@ -2117,6 +2142,9 @@ PadProbeResetEntry (EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 #endif
 #elif PAD_PROBE_HARDWARE_WATCHDOG
   ArmWatchdog (PAD_WDT_BARK_MS, PAD_WDT_BITE_MS);
+#endif
+#if PAD_SELF_PING
+  RaiseMailboxInterrupt ();
 #endif
   return EFI_SUCCESS;
 }

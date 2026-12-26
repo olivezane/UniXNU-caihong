@@ -1,0 +1,16 @@
+# An interrupt without a handler is switched off (Mu_Basecore 64f47893). See the first open problem in HANDOFF.md.
+--- a/ArmPkg/Drivers/ArmGicDxe/GicV3/ArmGicV3Dxe.c
++++ b/ArmPkg/Drivers/ArmGicDxe/GicV3/ArmGicV3Dxe.c
+@@ -505,6 +505,12 @@
+     (*InterruptHandlerPtr)(GicInterrupt, SystemContext);
+   } else {
+     DEBUG ((DEBUG_ERROR, "Spurious GIC interrupt: 0x%x\n", (UINT32)GicInterrupt));
++ #ifndef PAD_KEEP_UNHANDLED_IRQ
++    // The Qualcomm drivers enable their interrupts in the GIC through the scheduler that XBL left in memory; their handlers are only in its
++    // table and never run here. A level interrupt nobody clears would come back for ever, and no call to the secure world would finish.
++    // Switch it off first, as the interrupt entry of the stock drivers does (IPCCDxe+0x3b40).
++    GicV3DisableInterruptSource (&gHardwareInterruptV3Protocol, GicInterrupt);
++ #endif
+     GicV3EndOfInterrupt (&gHardwareInterruptV3Protocol, GicInterrupt);
+   }
+ }

@@ -7,6 +7,9 @@
   ENTRY_POINT = PadProbeResetEntry
 [Sources]
   PadProbeResetDxe.c
+  PadStuck.h
+  PadStuckNames.inc
+  PadStuckReport.inc
 [Packages]
   AdvLoggerPkg/AdvLoggerPkg.dec
   MdePkg/MdePkg.dec
@@ -24,6 +27,8 @@
   FdtLib
   HobLib
   IoLib
+  PrintLib
+  SerialPortLib
   TimerLib
   UefiBootServicesTableLib
   UefiRuntimeServicesTableLib
@@ -38,6 +43,7 @@
 [Protocols]
   gEfiBdsArchProtocolGuid
   gEfiPartitionInfoProtocolGuid
+  gEfiTimerArchProtocolGuid
   gEfiBlockIoProtocolGuid
   gEfiCapsuleArchProtocolGuid
   gEfiClockProtocolGuid

@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 namespace pad_camera {
-constexpr uint32_t kWidth = 1280, kHeight = 720;
+constexpr uint32_t kWidth = 1280, kHeight = 720, kLargeWidth = 1920, kLargeHeight = 1080, kMaxSource = 3264;
 constexpr uint32_t kMinExposure = 24, kMinGain = 64, kMaxGain = 1024, kMinDigital = 256, kMaxDigital = 768;
 
 struct Settings {
@@ -152,5 +152,136 @@ inline void adjust(Settings &s, const Measured &m, uint32_t frameLines, bool rea
         else if (s.gain > kMinGain) s.gain = clampTo(s.gain * 4 / 5, kMinGain, kMaxGain);
         else s.exposure = clampTo(s.exposure * 4 / 5, kMinExposure, longest);
     }
+}
+
+// 1920x1080. In good light each pixel gets the colour of its own place in the sensor with all ten bits, the other two colours
+// from its neighbours; the 720p converter reads whole cells of four instead. In dim light the cells are averaged, as there.
+struct Large {
+    uint16_t line[3][kMaxSource];
+    uint32_t held[3];           // row in each line, UINT32_MAX for none
+    uint16_t column[kLargeWidth];
+    uint8_t curve[3][1024];     // red, green, blue: for the settings of one picture
+    uint32_t sourceWidth;
+    bool mirror, ready;
+};
+
+inline void prepareLarge(Large &l, uint32_t sourceWidth, bool mirror) {
+    if (l.ready && l.sourceWidth == sourceWidth && l.mirror == mirror) return;
+    for (uint32_t x = 0; x < kLargeWidth; ++x)
+        l.column[x] = uint16_t(clampTo((mirror ? kLargeWidth - 1 - x : x) * sourceWidth / kLargeWidth, 1, sourceWidth - 2));
+    l.sourceWidth = sourceWidth;
+    l.mirror = mirror;
+    l.ready = true;
+}
+
+inline const uint16_t *lineOf(Large &l, const uint8_t *raw, uint32_t width, uint32_t stride, uint32_t y) {
+    uint16_t *line = l.line[y % 3];
+    if (l.held[y % 3] == y) return line;
+    const uint8_t *from = raw + size_t(y) * stride;
+    for (uint32_t x = 0; x + 4 <= width; x += 4, from += 5) {
+        const uint32_t low = from[4];
+        line[x] = uint16_t(from[0] << 2 | (low & 3));
+        line[x + 1] = uint16_t(from[1] << 2 | (low >> 2 & 3));
+        line[x + 2] = uint16_t(from[2] << 2 | (low >> 4 & 3));
+        line[x + 3] = uint16_t(from[3] << 2 | (low >> 6));
+    }
+    l.held[y % 3] = y;
+    return line;
+}
+
+inline void convertLarge(const Tables &t, Large &l, const uint8_t *raw, uint32_t width, uint32_t height, uint32_t stride, const Settings &s,
+                         bool soften, bool measureSharpness, uint8_t *yuy2, Measured &m) {
+    uint32_t crop = width * 9 / 16;
+    if (crop > height) crop = height;
+    const uint32_t top = (height - crop) / 2;
+    // Black level, white balance, digital gain and curve in one look-up for each colour: two million pixels leave no time for more.
+    const uint32_t gains[3] = {(s.red * s.digital) >> 8, s.digital, (s.blue * s.digital) >> 8};
+    for (uint32_t c = 0; c < 3; ++c) for (uint32_t v = 0; v < 1024; ++v) {
+        const uint32_t linear = v < 64 ? 0 : (v - 64) * gains[c] >> 8;
+        l.curve[c][v] = t.gamma[linear > 1023 ? 1023 : linear];
+    }
+    const uint8_t *curveR = l.curve[0], *curveG = l.curve[1], *curveB = l.curve[2];
+    uint64_t sumR = 0, sumG = 0, sumB = 0, goodR = 0, goodG = 0, goodB = 0, sharp = 0;
+    uint32_t count = 0, good = 0, sharpCount = 0;
+    m.lumaMin = 255;
+    m.lumaMax = 0;
+    for (uint32_t &held : l.held) held = UINT32_MAX;        // the picture in the buffer is a new one
+    for (uint32_t oy = 0; oy < kLargeHeight; ++oy) {
+        const uint32_t y = clampTo(top + oy * crop / kLargeHeight, 1, height - 2);
+        uint8_t *out = yuy2 + size_t(oy) * kLargeWidth * 2;
+        // read(x, r, g, b): the three colours at a place of the sensor, 10 bits with the black level of 64 still in them
+        const auto line = [&](const auto &read) {
+            for (uint32_t ox = 0; ox < kLargeWidth; ox += 2) {
+                uint32_t r, g, b;
+                read(l.column[ox], r, g, b);
+                const int32_t r0 = curveR[r], g0 = curveG[g], b0 = curveB[b];
+                read(l.column[ox + 1], r, g, b);
+                const int32_t r1 = curveR[r], g1 = curveG[g], b1 = curveB[b];
+                const int32_t rm = (r0 + r1) >> 1, gm = (g0 + g1) >> 1, bm = (b0 + b1) >> 1;
+                // Cannot leave 16..235 and 16..240: the factors of each line add up to 256 or 0.
+                out[ox * 2] = uint8_t(16 + ((77 * r0 + 150 * g0 + 29 * b0) * 220 >> 16));
+                out[ox * 2 + 1] = uint8_t(((-43 * rm - 85 * gm + 128 * bm) * 225 >> 16) + 128);
+                out[ox * 2 + 2] = uint8_t(16 + ((77 * r1 + 150 * g1 + 29 * b1) * 220 >> 16));
+                out[ox * 2 + 3] = uint8_t(((128 * rm - 107 * gm - 21 * bm) * 225 >> 16) + 128);
+            }
+            if (oy % 24 == 0) for (uint32_t ox = 0; ox < kLargeWidth; ox += 48) {
+                uint32_t r, g, b;
+                read(l.column[ox], r, g, b);
+                sumR += r; sumG += g; sumB += b;
+                ++count;
+                if (g >= 72 && r < 944 && g < 944 && b < 944) { goodR += r; goodG += g; goodB += b; ++good; }
+                const uint32_t luma = out[ox * 2];
+                if (luma < m.lumaMin) m.lumaMin = luma;
+                if (luma > m.lumaMax) m.lumaMax = luma;
+            }
+            if (measureSharpness && oy >= 270 && oy < 810 && oy % 6 == 0) {
+                int32_t before = -1;
+                for (uint32_t ox = 480; ox < 1440; ox += 6) {
+                    uint32_t r, g, b;
+                    read(l.column[ox], r, g, b);
+                    const int32_t g8 = g > 64 ? int32_t(g - 64) >> 2 : 0;
+                    if (before >= 0) { sharp += uint32_t((g8 - before) * (g8 - before)); ++sharpCount; }
+                    before = g8;
+                }
+            }
+        };
+        if (soften) {
+            uint32_t cell = y & ~1u;
+            if (cell + 4 > height) cell = height - 4;
+            const uint8_t *c0 = raw + size_t(cell) * stride, *c1 = c0 + stride, *c2 = c1 + stride, *c3 = c2 + stride;
+            line([&](uint32_t x, uint32_t &r, uint32_t &g, uint32_t &b) {
+                x &= ~1u;
+                if (x + 4 > width) x = width - 4;
+                // Four pixels are five bytes: the places of two neighbouring pairs of columns
+                const uint32_t p = (x >> 2) * 5 + (x & 3), q = ((x + 2) >> 2) * 5 + ((x + 2) & 3);
+                b = uint32_t(c0[p]) + c0[q] + c2[p] + c2[q];
+                r = uint32_t(c1[p + 1]) + c1[q + 1] + c3[p + 1] + c3[q + 1];
+                g = (uint32_t(c0[p + 1]) + c0[q + 1] + c1[p] + c1[q] + c2[p + 1] + c2[q + 1] + c3[p] + c3[q]) >> 1;
+            });
+        } else {
+            const uint16_t *up = lineOf(l, raw, width, stride, y - 1), *at = lineOf(l, raw, width, stride, y), *down = lineOf(l, raw, width, stride, y + 1);
+            const auto place = [&](bool redLine) {
+                line([&, redLine](uint32_t x, uint32_t &r, uint32_t &g, uint32_t &b) {
+                    const uint32_t own = at[x], side = uint32_t(at[x - 1]) + at[x + 1], upright = uint32_t(up[x]) + down[x];
+                    if ((x & 1) == uint32_t(redLine)) {     // red or blue stands here
+                        const uint32_t cross = (uint32_t(up[x - 1]) + up[x + 1] + down[x - 1] + down[x + 1]) >> 2;
+                        g = (side + upright) >> 2;
+                        r = redLine ? own : cross;
+                        b = redLine ? cross : own;
+                    } else {
+                        g = own;
+                        r = (redLine ? side : upright) >> 1;
+                        b = (redLine ? upright : side) >> 1;
+                    }
+                });
+            };
+            if (y & 1) place(true); else place(false);
+        }
+    }
+    auto mean = [](uint64_t sum, uint32_t n) { const uint32_t v = n ? uint32_t(sum * 16 / n) : 0; return v > 1024 ? v - 1024 : 0; };
+    m.red = mean(sumR, count); m.green = mean(sumG, count); m.blue = mean(sumB, count);
+    m.balanceRed = mean(goodR, good); m.balanceGreen = mean(goodG, good); m.balanceBlue = mean(goodB, good);
+    m.balanceCount = good;
+    m.sharpness = sharpCount > 64 ? uint32_t(sharp * 16 / sharpCount) : 0;
 }
 } // namespace pad_camera

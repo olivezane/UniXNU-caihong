@@ -62,6 +62,9 @@ extern "C" IOReturn armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import))
 extern "C" int opd2404_power_button_irq_arm(void) __attribute__((weak_import));
 extern "C" void opd2404_power_button_irq_clear(void) __attribute__((weak_import));
 extern "C" void opd2404_power_button_swallow(void) __attribute__((weak_import));
+extern "C" bool opd2404_ufs_park(void) __attribute__((weak_import));
+extern "C" bool opd2404_ufs_unpark(void) __attribute__((weak_import));
+extern "C" unsigned opd2404_ufs_park_report(char *, size_t) __attribute__((weak_import));
 
 namespace {
 
@@ -121,6 +124,9 @@ volatile bool     gDisplayWasAwake = false;
 volatile int32_t  gLastRpmhTcsCmds = 0;
 volatile int32_t  gButtonIrqRc = 1;    // 0: the power key raises INTID 513
 volatile uint32_t gButtonIrqs = 0;
+// deep-sleep: 0 off, 1 only with the storage link parked, 2 breezeczz's original, which leaves the link running
+unsigned gDeepSleepMode = 1U;
+volatile uint32_t gDeepRefused = 0;
 uint32_t gPdcVer = 0;
 uint32_t gPdcEn0 = 0;
 
@@ -213,6 +219,7 @@ int sleepShouldWake(uint32_t intid)
 
 void sleepRestore()
 {
+    if (&opd2404_ufs_unpark) (void)opd2404_ufs_unpark();    // before anything can ask for the storage
     if (&opd2404_bcast_sleep_disarm) {
         opd2404_bcast_sleep_disarm();
     }
@@ -351,6 +358,7 @@ void initWorker(void *, wait_result_t)
 {
     thread_set_thread_name(current_thread(), "caihong-sleep");
 
+    PE_parse_boot_argn("deep-sleep", &gDeepSleepMode, sizeof(gDeepSleepMode));
     unsigned enabled = 1U;
     PE_parse_boot_argn("platform-sleep", &enabled, sizeof(enabled));
     if (enabled == 0U) {
@@ -441,6 +449,15 @@ void initWorker(void *, wait_result_t)
 
 } // namespace
 
+// ArmCpu asks right before it gives up the main supply: boot core, interrupts masked, the other cores off. No means the ordinary standby.
+extern "C" bool opd2404_deep_sleep_ready(void)
+{
+    if (gDeepSleepMode == 2U) return true;
+    if (gDeepSleepMode == 1U && &opd2404_ufs_park && opd2404_ufs_park()) return true;
+    __atomic_fetch_add(&gDeepRefused, 1U, __ATOMIC_RELAXED);
+    return false;
+}
+
 extern "C" bool opd2404_system_sleep_in_progress(void)
 {
     return __atomic_load_n(&gSystemSleeping, __ATOMIC_ACQUIRE) != 0U;
@@ -513,7 +530,7 @@ extern "C" unsigned opd2404_sleep_report(char *out, size_t size)
         "rpmh_tcs=%d button_irq=%d/%u pdc=(ver=0x%x,en0=0x%x)\n"
         "  armcpu: phase=%u entries=%u asleep_ms=%llu last_intid=%u last_reason=%u "
         "spurious=%u masked=%u ticks=%u unarmed=%u cpu_off_fail=%u "
-        "deep=(cold=%u,warm=%u,rc=%d)\n"
+        "deep=(mode=%u,cold=%u,warm=%u,refused=%u,rc=%d)\n"
         "  rpmh_sleep: aosd(cnt=%u,acc_ms=%llu) cxsd(cnt=%u,acc_ms=%llu)\n",
         __atomic_load_n(&gStage, __ATOMIC_ACQUIRE),
         __atomic_load_n(&gRegRc, __ATOMIC_ACQUIRE),
@@ -532,10 +549,13 @@ extern "C" unsigned opd2404_sleep_report(char *out, size_t size)
         gPdcVer, gPdcEn0,
         phase, entries, static_cast<unsigned long long>(asleepMs),
         lastInt, lastReason, spurious, masked, ticks, unarmed, cpuOffFail,
+        gDeepSleepMode,
         (&armcpu_deep_sleep_cold ? __atomic_load_n(&armcpu_deep_sleep_cold, __ATOMIC_RELAXED) : 0U),
         (&armcpu_deep_sleep_warm ? __atomic_load_n(&armcpu_deep_sleep_warm, __ATOMIC_RELAXED) : 0U),
+        __atomic_load_n(&gDeepRefused, __ATOMIC_RELAXED),
         (&armcpu_deep_sleep_last_rc ? __atomic_load_n(&armcpu_deep_sleep_last_rc, __ATOMIC_RELAXED) : 0),
         aosdCnt, static_cast<unsigned long long>(aosdMs),
         cxsdCnt, static_cast<unsigned long long>(cxsdMs));
-    return n > 0 && static_cast<size_t>(n) < size ? static_cast<unsigned>(n) : 0;
+    if (n <= 0 || static_cast<size_t>(n) >= size) return 0;
+    return static_cast<unsigned>(n) + (&opd2404_ufs_park_report ? opd2404_ufs_park_report(out + n, size - static_cast<size_t>(n)) : 0U);
 }

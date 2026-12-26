@@ -74,7 +74,7 @@ extern "C" bool native_ufs_dpu_smmu_rearm(void)
         if (fsr & kDpuFaults) write32(gDpuCb, 0x58, fsr);
         (void)dpuTlbFlush(gDpuCb);
         write32(gDpuCb, 0x0, 1u | (1u << 5) | (1u << 6));
-        __asm__ volatile("dsb sy; isb" ::: "memory");
+        __asm__ volatile("dsb sy\n\tisb" ::: "memory");
         ok = (read32(gDpuCb, 0x0) & 1u) != 0u &&
              read32(gDpuCb, 0x20) == uint32_t(gDpuL1Pa);
         if (ok) ++gDpuTlbStats[2];

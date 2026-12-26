@@ -48,6 +48,11 @@ def main():
     shim = uefi / "BootShim/BootShim.S"
     if "FD_SIZE + (_Payload - _Head)" not in shim.read_text():
         subprocess.run(["git", "apply", str(owned / "patches/bootshim-image-size.patch")], cwd=uefi, check=True)
+    basecore = uefi / "Mu_Basecore"
+    gic = basecore / "ArmPkg/Drivers/ArmGicDxe/GicV3/ArmGicV3Dxe.c"
+    if "PAD_KEEP_UNHANDLED_IRQ" not in gic.read_text():
+        gic.write_bytes(gic.read_bytes().replace(b"\r\n", b"\n"))
+        subprocess.run(["git", "apply", str(owned / "patches/opd2404-gic-unhandled-interrupt.patch")], cwd=basecore, check=True)
     subprocess.run([sys.executable, ROOT / "scripts/import_pad_firmware.py", "--uefi", uefi], check=True)
     subprocess.run([sys.executable, ROOT / "scripts/compose_pad_dtb.py"], check=True)
     print("caihong platform, stock firmware and shared initrd/FDT integration prepared.")

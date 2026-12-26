@@ -241,6 +241,30 @@ unsigned opd2404_wifi_supported_freqs(uint16_t *out_mhz, unsigned max_count) {
   }
   return n;
 }
+/* What the access point in use says it can do, what is in use, and what the rules of the country take away (worker only). */
+void opd2404_wifi_offer(char *text, int size) {
+  struct nw_wifi_status state; nw_wifi_status_get(&state);
+  struct net_device *dev = nw_cfg80211_primary();
+  text[0] = 0;
+  if (!dev || state.state != NW_STA_UP) return;
+  struct wireless_dev *wdev = dev->ieee80211_ptr;
+  struct ieee80211_vif *vif = wdev_to_ieee80211_vif(wdev);
+  struct pad_wifi_offer offer = {0, 0};
+  rcu_read_lock();
+  struct cfg80211_internal_bss *bss = wdev->links[0].client.current_bss;
+  const struct cfg80211_bss_ies *ies = bss ? rcu_dereference(bss->pub.ies) : NULL;
+  if (ies) offer = pad_wifi_offer_of(ies->data, ies->len);
+  rcu_read_unlock();
+  if (!vif || !ies) return;
+  const struct ieee80211_bss_conf *conf = &vif->bss_conf;
+  const struct cfg80211_chan_def *use = &conf->chanreq.oper;
+  if (!use->chan) return;
+  snprintf(text, size, "offers wifi%u %uMHz; in use he=%u eht=%u %dMHz at %u; country no80=%u no160=%u no320=%u nohe=%u noeht=%u; ps=%u",
+           offer.standard, offer.width, conf->he_support, conf->eht_support, cfg80211_chandef_get_width(use), use->chan->center_freq,
+           !!(use->chan->flags & IEEE80211_CHAN_NO_80MHZ), !!(use->chan->flags & IEEE80211_CHAN_NO_160MHZ),
+           !!(use->chan->flags & IEEE80211_CHAN_NO_320MHZ), !!(use->chan->flags & IEEE80211_CHAN_NO_HE),
+           !!(use->chan->flags & IEEE80211_CHAN_NO_EHT), wdev->ps);
+}
 int opd2404_wifi_set_country(const char cc[2]) {
   if (!g_hw || !g_hw->wiphy || !cc) return -ENODEV;
   if (cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z') return -EINVAL;
@@ -248,7 +272,7 @@ int opd2404_wifi_set_country(const char cc[2]) {
   return regulatory_hint(g_hw->wiphy, alpha2);
 }"""
 old_link_state_head = "void nw_wifi_link_state(char *text, int size) {"
-new_link_state_head = "static u32 opd2404_phy_flags, opd2404_phy_bw, opd2404_phy_nss, opd2404_phy_mcs;\nvoid nw_wifi_link_state(char *text, int size) {"
+new_link_state_head = f'#include "cfg80211/core.h"\n#include "nw_cfg80211_control.h"\n#include "{root}/package/PadWifiOffer.h"\n' + "static u32 opd2404_phy_flags, opd2404_phy_bw, opd2404_phy_nss, opd2404_phy_mcs;\nvoid nw_wifi_link_state(char *text, int size) {"
 if wifi_c_source.count(old_link_state_head) != 1 or wifi_c_source.count(old_link_state_tail) != 1:
     raise SystemExit("Review nw_wifi.c link_state block")
 board_wifi_c = output / "opd2404" / wifi_c_path.name
@@ -289,7 +313,7 @@ overrides = (
 source = source.replace(job, overrides + job)
 source = source.replace(
     "keep.add('_nw_wifi_set_platform')",
-    "keep.update({'_nw_wifi_set_platform', '_opd2404_wifi_phy_info', '_opd2404_wifi_supported_freqs', '_opd2404_wifi_set_country', "
+    "keep.update({'_nw_wifi_set_platform', '_opd2404_wifi_phy_info', '_opd2404_wifi_supported_freqs', '_opd2404_wifi_set_country', '_opd2404_wifi_offer', '_nw_wifi_power_save', '_nw_wifi_power_save_state', "
     "'_opd2404_wifi_connect_enterprise', '_opd2404_wifi_login_state', '_opd2404_wifi_master_key'})",
 )
 os.environ.update(UNIXNU_XNU_ARCH="arm64e", UNIXNU_IOS_VERSION="27.0", UNIXNU_TOOLCHAIN=str(prefix))

@@ -1,0 +1,56 @@
+--- a/tests/mainline_runtime_test.c
++++ b/tests/mainline_runtime_test.c
+@@ -451,6 +451,37 @@
+   assert(login_lost == 1 && status.state == NW_STA_IDLE && !opd2404_wifi_login_state());
+   nw_wifi_control_detach(rpc.session); nw_wifi_control_poll(); lx_pump();
+ }
++/* Power saving reaches mac80211, survives the radio being switched, and ends by itself when links are lost. */
++static void lose_link(unsigned after) {
++  ticks += after; nw_mainline_run();
++  memzero_explicit(&ui, sizeof(ui)); lx_shared_spin_lock(&boundary_lock); status.state = NW_STA_UP; lx_shared_spin_unlock(&boundary_lock);
++  u8 bytes[64]; struct nw_control_builder b; struct nw_control_view view;
++  assert(!nw_control_begin(&b, bytes, sizeof(bytes), NW_CONTROL_EVENT, NW_CONTROL_DISCONNECTED, 0, 1, 1, 0));
++  assert(!nw_control_decode(bytes, b.length, &view)); event(NW_CONTROL_DISCONNECTED, 0, &view); nw_mainline_run();
++}
++static void power_saving(struct net_device *dev) {
++  struct wireless_dev *wdev = dev->ieee80211_ptr; unsigned lost; int result;
++  memzero_explicit(&ui, sizeof(ui)); ticks += SAVING_WAKE_MS; nw_mainline_run();
++  assert(!wdev->ps && nw_wifi_power_save_state(NULL, NULL) == 0);
++  nw_wifi_power_save(1); assert(!wdev->ps); nw_mainline_run();
++  assert(wdev->ps && nw_wifi_power_save_state(&lost, &result) == 1 && !lost && !result);
++  nw_wifi_power(0); nw_mainline_run(); nw_wifi_power(1); nw_mainline_run(); assert(wdev->ps && netif_running(dev));
++  nw_wifi_power_save(0); nw_mainline_run(); assert(!wdev->ps && nw_wifi_power_save_state(NULL, NULL) == 0);
++  lose_link(0); assert(nw_wifi_power_save_state(&lost, NULL) == 0 && !lost); /* not on: not its doing */
++  nw_wifi_power_save(1); nw_mainline_run();
++  lose_link(1000); lose_link(1000); assert(nw_wifi_power_save_state(&lost, NULL) == 1 && lost == 2 && wdev->ps);
++  lose_link(SAVING_LOST_MS + 1); assert(nw_wifi_power_save_state(&lost, NULL) == 1 && lost == 1); /* long ago */
++  asleep += 60000; lose_link(100); assert(nw_wifi_power_save_state(&lost, NULL) == 1 && lost == 1); /* right after a wake */
++  nw_wifi_disconnect(); nw_mainline_run(); assert(nw_wifi_power_save_state(&lost, NULL) == 1 && lost == 1); /* the user's wish */
++  lose_link(SAVING_WAKE_MS); lose_link(1000);
++  assert(nw_wifi_power_save_state(&lost, NULL) == 2 && lost == 3 && !wdev->ps);
++  nw_mainline_run(); assert(!wdev->ps);
++  nw_wifi_power_save(1); nw_mainline_run(); assert(wdev->ps && nw_wifi_power_save_state(NULL, NULL) == 1); /* asked for again */
++  nw_wifi_power_save(0); nw_mainline_run();
++  __clear_bit(IEEE80211_HW_SUPPORTS_PS, expected_hw->flags); nw_wifi_power_save(1); nw_mainline_run();
++  assert(!wdev->ps && nw_wifi_power_save_state(NULL, &result) == 2 && result == -EOPNOTSUPP);
++  nw_wifi_power_save(0); nw_mainline_run();
++}
+ int main(void) {
+   lx_plat = &platform; lx_root_init();
+   fail_allocation = true; assert(nw_mainline_init() == -ENOMEM); nw_mainline_shutdown();
+@@ -460,6 +491,7 @@
+   assert(!lx_init_cfg80211_init()); assert(!lx_init_ieee80211_init());
+   expected_hw = ieee80211_alloc_hw(16, &ops); assert(expected_hw);
+   expected_hw->queues = 4; ieee80211_hw_set(expected_hw, HAS_RATE_CONTROL);
++  ieee80211_hw_set(expected_hw, SUPPORTS_PS); ieee80211_hw_set(expected_hw, SUPPORTS_DYNAMIC_PS);
+   expected_hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
+   static struct ieee80211_channel channels[] = {{ .band = NL80211_BAND_5GHZ, .center_freq = 5180, .hw_value = 36, .max_power = 20 }};
+   static struct ieee80211_rate rates[] = {{ .bitrate = 60, .hw_value = 0 }, { .bitrate = 120, .hw_value = 1 }, { .bitrate = 240, .hw_value = 2 }};
+@@ -478,6 +510,7 @@
+   data_boundary(dev); power_and_scan_ordering(dev); join_channel_hint(); join_completion_and_signal(); notification_boundary(dev);
+   scan_frequencies_reach_the_supplicant();
+   held_age_is_taken_at_the_read(); held_list_leaves_out_long_unheard(); login_network();
++  power_saving(dev);
+   nw_mainline_shutdown(); ieee80211_unregister_hw(expected_hw); ieee80211_free_hw(expected_hw);
+   lx_exit_ieee80211_exit(); lx_exit_cfg80211_exit();
+   for (unsigned i = 0; i < 10; i++) { lx_pump(); ticks++; }

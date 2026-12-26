@@ -1315,3 +1315,41 @@ extern "C" int native_ufs_pad_volume (const char *uuid, dev_t *device, char *pat
   iterator->release ();
   return *bytes != 0;
 }
+
+// ---- Deepest standby: the link is parked before the main supply goes (PadUfsHibern8.h) ------------------------------------------
+// Both functions run on the boot core with interrupts masked and every other core off (PadSleep.cpp), so no command can start meanwhile.
+#include "PadUfsHibern8.h"
+struct PadHibern8Port {
+  uint32_t read (uint32_t offset) { return read32 (gHost.hc, offset); }
+  void write (uint32_t offset, uint32_t value) { hostWrite (offset, value); }
+  void wait (uint32_t us) { IODelay (us); }
+};
+static PadHibern8Port gPadHibern8Port;
+[[clang::require_constant_initialization]] static PadHibern8::Link<PadHibern8Port> gPadHibern8 (gPadHibern8Port);
+
+extern "C" bool opd2404_ufs_park (void)
+{
+  if (!gHost.ready || gHost.poisoned || gHostPanic || !gHost.hc) return false;
+  const uint32_t busy = __atomic_load_n (&gSlotsBusy, __ATOMIC_ACQUIRE) | (padMcqActive () ? __atomic_load_n (&gPadMcq.activeMask, __ATOMIC_ACQUIRE) : 0U);
+  return gPadHibern8.park (busy);
+}
+
+extern "C" bool opd2404_ufs_unpark (void)
+{
+  if (!gPadHibern8.parked) return true;
+  if (gPadHibern8.wake ()) return true;
+  // No answer, or the controller forgot its queues: a command now could reach the wrong memory. Every access fails instead.
+  gHost.poisoned = true;
+  gHost.ready = false;
+  return false;
+}
+
+extern "C" unsigned opd2404_ufs_park_report (char *out, size_t size)
+{
+  if (!out || !size) return 0;
+  const auto &l = gPadHibern8;
+  const int n = snprintf (out, size, "  storage_link: parked=%u enters=%u(%u us) exits=%u(%u us, tries=%u) refused=%u enter_error=%d exit_error=%d code=%u is=%x hcs=%x ahit=%x\n",
+                          l.parked ? 1U : 0U, l.enters, l.enterUs, l.exits, l.exitUs, l.exitTries, l.refusals, static_cast<int> (l.enterError),
+                          static_cast<int> (l.exitError), l.lastCode, l.lastStatus, l.lastHost, l.savedAhit);
+  return n > 0 ? static_cast<unsigned> (n < static_cast<int> (size) ? n : static_cast<int> (size - 1)) : 0;
+}

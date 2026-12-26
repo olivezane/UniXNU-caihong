@@ -115,9 +115,12 @@ extern int opd2404_pogo_set_power(int32_t) __attribute__((weak_import));
 extern unsigned opd2404_bluetooth_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_wifi_power_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_wifi_sysctl_report(char *, size_t) __attribute__((weak_import));
+extern int opd2404_wifi_ps_get(void) __attribute__((weak_import));
+extern int opd2404_wifi_ps_set(int) __attribute__((weak_import));
 extern unsigned opd2404_wifi_log_count(void) __attribute__((weak_import));
 extern unsigned opd2404_wifi_log_line(unsigned, char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_watchdog_report(char *, size_t) __attribute__((weak_import));
+extern const char *opd2404_random_text(void) __attribute__((weak_import));
 extern const char *opd2404_last_reset_text(void) __attribute__((weak_import));
 extern int opd2404_fastboot_get(void) __attribute__((weak_import));
 extern int opd2404_fastboot_set(int) __attribute__((weak_import));
@@ -229,7 +232,7 @@ SYSCTL_PROC(_hw, OID_AUTO, opd2404_bluetooth_status, CTLTYPE_STRING | CTLFLAG_RD
 static int
 pad_input_status SYSCTL_HANDLER_ARGS
 {
-    char text[1536];
+    char text[2560];
     size_t used = 0;
     text[0] = '\0';
     if (opd2404_touch_report && used + 1 < sizeof(text)) {
@@ -272,7 +275,7 @@ SYSCTL_PROC(_hw, OID_AUTO, opd2404_audio_status, CTLTYPE_STRING | CTLFLAG_RD | C
 static int
 pad_camera_status SYSCTL_HANDLER_ARGS
 {
-    char text[1024];
+    char text[3584];
     if (!opd2404_camera_report || !opd2404_camera_report(text, sizeof(text))) {
         strlcpy(text, "pending\n", sizeof(text));
     }
@@ -660,6 +663,15 @@ pad_last_reset SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_last_reset, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, pad_last_reset, "A", "OPD2404 why the tablet started again: log of the power chip and last panic");
 
+static int
+pad_random SYSCTL_HANDLER_ARGS
+{
+    const char *text = opd2404_random_text ? opd2404_random_text() : "not in this kernel\n";
+    return SYSCTL_OUT(req, text, strlen(text) + 1);
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_random, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, pad_random, "A", "OPD2404 whether the chip's random number generator fed the kernel's (no numbers)");
+
 // An administrator's programs may set it, not only root: it changes nothing but where the next restart ends, and only for ten minutes.
 static int
 pad_restart_to_fastboot SYSCTL_HANDLER_ARGS
@@ -945,7 +957,7 @@ SYSCTL_PROC(_hw, OID_AUTO, opd2404_cpu_idle, CTLTYPE_STRING | CTLFLAG_RD | CTLFL
 static int
 pad_sleep_status SYSCTL_HANDLER_ARGS
 {
-    char text[1024];
+    char text[1536];
     if (!opd2404_sleep_report || !opd2404_sleep_report(text, sizeof(text))) {
         strlcpy(text, "pending\n", sizeof(text));
     }
@@ -1025,6 +1037,17 @@ SYSCTL_PROC(_hw, OID_AUTO, opd2404_wifi_status, CTLTYPE_STRING | CTLFLAG_RD | CT
     NULL, 0, pad_wifi_status, "A", "OPD2404 WCN7850 ath12k runtime, DP ring and recent log status");
 
 /* The last 512 messages, one line each: number, seconds since the start without sleep, text. */
+static int
+pad_wifi_ps SYSCTL_HANDLER_ARGS
+{
+    if (!opd2404_wifi_ps_get || !opd2404_wifi_ps_set) return ENODEV;
+    int on = opd2404_wifi_ps_get();
+    int error = sysctl_handle_int(oidp, &on, 0, req);
+    return error || !req->newptr ? error : opd2404_wifi_ps_set(on);
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_wifi_ps, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, pad_wifi_ps, "I", "OPD2404 power saving of the Wi-Fi radio: 0 off, 1 on, 2 given up after lost links (root)");
+
 static int
 pad_wifi_log SYSCTL_HANDLER_ARGS
 {

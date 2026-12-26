@@ -1781,15 +1781,26 @@ static void applySmartSensAe(bool rear, unsigned master, uint8_t sid7, uint32_t 
 }
 
 static pad_camera::Tables gPicture;
+static pad_camera::Large gLargePicture;
+static uint32_t gConvertUs[2], gConvertWorstUs[2], gConverted[2];   // 720p, 1080p
 
 static void debayerRaw10ToYuy2(const uint8_t *raw, uint32_t srcW, uint32_t srcH, uint32_t stride,
-                               bool mirrorX, uint8_t *dstYuy2)
+                               bool mirrorX, uint8_t *dstYuy2, bool large)
 {
     const bool rear = (gCam.streamCamIdx == kOpdCamRear);
     pad_camera::Settings set = { gCam.streamExpLines, gCam.streamGainCode, gCam.ispGain, gCam.awbRGain, gCam.awbBGain };
     pad_camera::Measured seen{};
     pad_camera::prepare(gPicture, kGammaLut, srcW, mirrorX);
-    pad_camera::convert(gPicture, raw, srcW, srcH, stride, set, set.gain >= 256u, rear, dstYuy2, seen);
+    const uint64_t began = mach_absolute_time();
+    if (large) {
+        pad_camera::prepareLarge(gLargePicture, srcW, mirrorX);
+        pad_camera::convertLarge(gPicture, gLargePicture, raw, srcW, srcH, stride, set, set.gain >= 256u, rear, dstYuy2, seen);
+    } else pad_camera::convert(gPicture, raw, srcW, srcH, stride, set, set.gain >= 256u, rear, dstYuy2, seen);
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+    gConvertUs[large] = uint32_t(ns / 1000);
+    if (gConvertUs[large] > gConvertWorstUs[large]) gConvertWorstUs[large] = gConvertUs[large];
+    ++gConverted[large];
     gCam.streamMeanR = seen.red;
     gCam.streamMeanG = seen.green;
     gCam.streamMeanB = seen.blue;
@@ -2149,7 +2160,7 @@ extern "C" int opd2404_camera_stream_open(uint32_t camIdx)
     return 0;
 }
 
-extern "C" int opd2404_camera_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2, uint32_t *outSeq)
+extern "C" int opd2404_camera_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2, uint32_t *outSeq, bool large)
 {
     if (!dstYuy2 || camIdx >= kOpdCamCount) return EINVAL;
     if (!gCam.streamActive || gCam.streamCamIdx != camIdx) return ENODEV;
@@ -2164,7 +2175,7 @@ extern "C" int opd2404_camera_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2
 
     if (seq == 0u || !gCam.dmaVa[0] || !gCam.dmaVa[1]) {
         // Warmup dark-neutral frame while sensor emits its first frame
-        for (size_t i = 0; i < kOpdCamOutYuy2Bytes; i += 2) {
+        for (size_t i = 0; i < (large ? kOpdCamLargeYuy2Bytes : kOpdCamOutYuy2Bytes); i += 2) {
             dstYuy2[i] = 0x18u;
             dstYuy2[i + 1] = 0x80u;
         }
@@ -2175,7 +2186,7 @@ extern "C" int opd2404_camera_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2
     uint8_t *raw = gCam.dmaVa[slot];
     cacheInvalidate(raw, gCam.streamFrameBytes);
     // Front selfie camera is horizontally mirrored to match FaceTime/macOS convention
-    debayerRaw10ToYuy2(raw, gCam.streamW, gCam.streamH, gCam.streamStride, camIdx == kOpdCamFront, dstYuy2);
+    debayerRaw10ToYuy2(raw, gCam.streamW, gCam.streamH, gCam.streamStride, camIdx == kOpdCamFront, dstYuy2, large);
     return 0;
 }
 
@@ -2228,7 +2239,7 @@ extern "C" int opd2404_camera_capture_test(int sensorSel)
         if (rc != 0) return rc;
         uint32_t seq = 0;
         for (int f = 0; f < 25; ++f) {
-            rc = opd2404_camera_stream_grab_yuy2(camIdx, gCam.snapYuy2, &seq);
+            rc = opd2404_camera_stream_grab_yuy2(camIdx, gCam.snapYuy2, &seq, false);
             if (rc != 0) break;
         }
         if (rc == 0) gCam.snapBytes = kOpdCamOutYuy2Bytes;
@@ -2341,6 +2352,11 @@ extern "C" size_t opd2404_camera_report(char *dst, size_t cap)
         c.smmuGfsr, c.smmuGfsynr1, c.smmuCbFsr, c.phySt0, c.phySt1, c.phySt2, c.phyClkRb, c.sensRb,
         c.changedBytes, c.pixMin, c.pixMax, c.pixAvg, c.checksum);
     size_t used = n > 0 ? (size_t(n) < cap ? size_t(n) : cap - 1) : 0;
+    if (used + 1 < cap) {
+        n = snprintf(dst + used, cap - used, "convert: 720p=%u frames, %u us (worst %u) 1080p=%u frames, %u us (worst %u)\n",
+            gConverted[0], gConvertUs[0], gConvertWorstUs[0], gConverted[1], gConvertUs[1], gConvertWorstUs[1]);
+        if (n > 0) used += size_t(n) < cap - used ? size_t(n) : cap - used - 1;
+    }
     if (used + 1 < cap)
         used += opd2404_uvc_report(dst + used, cap - used);
     return used;

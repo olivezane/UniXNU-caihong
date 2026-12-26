@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The dedicated NT36532 SPI pins are left in GPIO mode by this firmware.
-// Use mode 0 with a 1 us half-period until the board has a GENI GPI transport.
+// The dedicated NT36532 SPI pins are left in GPIO mode by this firmware. They identify the chip, and carry
+// everything when the serial engine (PadTouchGpiWire.inc) refuses or fails: mode 0 with a 1 us half-period.
 struct PadTouchWire {
     void *pins, *panel;
     uint32_t config[5], output[5], irqConfig;
     nvt_chip *loading;
     uint32_t irqSense;
-    bool edgeCapture, fastEvents;
+    bool edgeCapture, fastEvents, gpi;
 };
 static uint32_t padTouchBusState, padTouchFw, padTouchFwInverse, padTouchPid, padTouchProtocol, padTouchTrim, padTouchReset;
 static uint32_t padTouchPackets, padTouchContacts, padTouchBadPackets;
 static uint32_t padTouchHeartbeat, padTouchWdt, padTouchEmptyBus, padTouchChecksum, padTouchIrqHigh, padTouchEdges, padTouchSense;
 static uint32_t padTouchControllerState, padTouchModeAcks, padTouchRecovery, padTouchFaultState, padTouchFaultCode;
 static uint32_t padTouchHistory, padTouchBadHeader;
+static uint32_t padTouchReloadsSpared;
 static uint32_t padTouchProbeFw, padTouchRecoveryDeferred;
 static uint32_t padTouchSuspendAcks, padTouchResumes, padTouchResumeErrors, padTouchGestureWakes;
 static int padTouchCharger = -1;
@@ -95,6 +96,8 @@ static void padTouchPin(PadTouchWire &w, unsigned pin, bool high)
     writeRegister(pin == 4 ? w.panel : w.pins, (pin == 4 ? 0 : pin * 4096) + 4, high ? 2 : 0);
 }
 
+#include "PadTouchGpiWire.inc"
+
 static void padTouchResetController(PadTouchWire &wire)
 {
     // The stock ts_reset_active pinctrl state drives the dedicated reset low;
@@ -127,6 +130,7 @@ static int padTouchXfer(void *cookie, const uint8_t *tx, uint8_t *rx, size_t byt
         if (wire.loading->dl_stage == 4 && !rx && bytes > 3)
             __atomic_add_fetch(&padTouchWritten, uint32_t(bytes - 1), __ATOMIC_RELAXED);
     }
+    if (wire.gpi && padGpiTransfer(wire, tx, rx, bytes)) return 0;
     uint64_t timerHz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(timerHz));
     const bool bulk = timerHz == 19200000 && ((wire.loading && !rx && bytes > 255) || wire.fastEvents);
@@ -181,6 +185,7 @@ static bool padTouchTakePins(PadTouchWire &w)
 
 static void padTouchReleasePins(PadTouchWire &w)
 {
+    if (w.gpi) padGpiEnd(w, 3);
     padTouchPin(w, 3, true);
     if (w.edgeCapture) {
         writeRegister(w.panel, 4096 + 8, w.irqSense);
@@ -237,6 +242,9 @@ static bool padTouchLoadFirmware(nvt_chip &chip, uint8_t *info, bool probe = fal
     SHA256_Update(&hash, img, data->getLength());
     SHA256_Final(digest, &hash);
     if (memcmp(digest, probe ? probeDigest : expected, sizeof(expected))) { padTouchDownloadResult = NVT_ERR_FW; return false; }
+    auto &line = *static_cast<PadTouchWire *>(chip.bus->ctx);
+    padGpiAgain(line);
+    const uint64_t began = padGpiPort.micros();
     // The stock driver identifies the chip once at probe. A watchdog recovery
     // uses the normal bootloader reset in the firmware downloader.
     int rc = chip.map ? 0 : nvt_identify(&chip);
@@ -283,6 +291,7 @@ static bool padTouchLoadFirmware(nvt_chip &chip, uint8_t *info, bool probe = fal
     if (rx) IOFree(rx, NVT_READ_MAX + 2);
     if (tx) IOFree(tx, NVT_TRANSFER_LEN + 8);
     padTouchDownloadResult = rc;
+    padGpi.loadMs = uint32_t((padGpiPort.micros() - began) / 1000);
     return !rc && padTouchValidFirmware(info, probe ? 0x01 : 0x1d);
 }
 
@@ -330,7 +339,7 @@ static void padRunTouchWire(const TouchTransport &s)
     auto pins = mapRegion(0x0f130000, 4 * 4096, true);
     auto panel = mapRegion(0x0f1a1000, 2 * 4096, true);
     if (!pins || !panel) return;
-    PadTouchWire wire{base(pins), base(panel), {}, {}, 0, nullptr, 0, false, false};
+    PadTouchWire wire{base(pins), base(panel), {}, {}, 0, nullptr, 0, false, false, false};
     __atomic_store_n(&padTouchBusState, 1u, __ATOMIC_RELEASE);
     if (!padTouchTakePins(wire)) return;
     nvt_bus bus{&wire, padTouchXfer, [](void *, unsigned ms) { IOSleep(ms); }};
@@ -340,6 +349,7 @@ static void padRunTouchWire(const TouchTransport &s)
     const int idStatus = nvt_read(&chip, 0x1fb104, trim, sizeof(trim));
     const int infoStatus = nvt_read(&chip, 0x125878, info, sizeof(info));
     __atomic_store_n(&padTouchTrim, idStatus ? 0 : (uint32_t(trim[3]) << 16 | uint32_t(trim[4]) << 8 | trim[5]), __ATOMIC_RELAXED);
+    if (!idStatus) padGpiEnable(wire, chip, trim);
     __atomic_store_n(&padTouchReset, readRegister(wire.panel, 4) & 1, __ATOMIC_RELAXED);
     bool ready = !infoStatus && padTouchValidFirmware(info);
     if (!ready) {
@@ -467,6 +477,12 @@ static void padRunTouchWire(const TouchTransport &s)
             // be idle or corrupt while the pen is in range.
             if (!asleep && !heartbeat && !wdt) opd2404_pen_frame(packet + 65);
             consecutiveWdt = wdt ? consecutiveWdt + (consecutiveWdt < 4) : 0;
+            // The chip stops with the panel, about 180 ms before the display counts as asleep. Wait for that
+            // instead of loading firmware into a chip that is reset again when the screen comes back.
+            if (consecutiveWdt == 4 && !asleep) {
+                for (unsigned i = 0; i < 15 && !opd2404_gop_asleep(); ++i) IOSleep(20);
+                if (opd2404_gop_asleep()) { __atomic_add_fetch(&padTouchReloadsSpared, 1u, __ATOMIC_RELAXED); continue; }
+            }
             // A stuck device must not keep downloading firmware to SRAM for
             // the life of a boot. Still accept valid packets (including wake).
             const bool defer = consecutiveWdt && (asleep || failedReloads >= 3);
