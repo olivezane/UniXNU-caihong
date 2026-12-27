@@ -15,6 +15,16 @@ NEVER(qcom_iris_encoder_start_output)
 NEVER(qcom_iris_encoder_drain)
 NEVER(qcom_iris_encoder_resume)
 NEVER(qcom_iris_encoder_request_sync_frame)
+static uint32_t closing;
+static unsigned unmapsAtClose;
+int qcom_iris_core_close_session(struct qcom_iris_core *, struct qcom_iris_session *) {
+    unmapsAtClose = unmaps;
+    if (closing) {   /* the wait for the firmware, the lock dropped: nothing more is taken for the session */
+        uint32_t type = Output;
+        CHECK(io(closing, IocStreamon, &type, 4) == 5);
+    }
+    return 0;
+}
 void qcom_iris_encoder_set_color(struct qcom_iris_session *, uint32_t, uint32_t, uint32_t, bool) { abort(); }
 }
 
@@ -111,7 +121,10 @@ int main(void) {
     ops->output_done(ops->context, session, &end);
     pump();
     CHECK(seenCount == 2 && seen[0].kind == 1 && (seen[0].buffer.flags & FlagLast) && seen[1].kind == 2 && seen[1].event == 2);
+    const unsigned before = unmaps;
+    closing = id;
     CHECK(iris_media_close(IrisMediaDecoder, id) == 0);
+    CHECK(unmapsAtClose == before && unmaps >= before + 2);   /* the client's buffers only after the firmware is done */
     puts("size change, buffers: ok");
     return 0;
 }

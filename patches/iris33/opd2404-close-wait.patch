@@ -1,0 +1,295 @@
+diff -ruN a/include/QcomIrisCore.h b/include/QcomIrisCore.h
+--- a/include/QcomIrisCore.h	2026-12-27 14:24:34.747212920 +0800
++++ b/include/QcomIrisCore.h	2026-12-27 14:25:17.064446431 +0800
+@@ -68,6 +68,8 @@
+     char version[128];
+     uint32_t last_error;              /* the type of the last system error */
+     unsigned recoveries;
++    unsigned firmware_run;            /* counts the stops of the firmware */
++    bool halted;                      /* the firmware is stopped, the hardware still on until the recovery */
+     uint32_t debug_level;   /* the firmware debug message kinds asked for at init (qcom_iris_system_debug); 0: none */
+     uint8_t message[QCOM_IRIS_CORE_PKT_SIZE];
+     uint8_t command[512];
+@@ -90,9 +92,20 @@
+ uint32_t qcom_iris_core_session_id(struct qcom_iris_core *);
+ int qcom_iris_core_add_session(struct qcom_iris_core *, struct qcom_iris_session *);
+ void qcom_iris_core_remove_session(struct qcom_iris_core *, struct qcom_iris_session *);
++#define QCOM_IRIS_ERROR_STOPPED 0x0f000001u   /* last_error of the sessions that ended because the driver stopped the firmware */
++/* Closes and removes a session. After it the firmware uses none of its buffers, internal or the client's: it said so, or it was stopped, as
++ * msm_video.ko does (msm_vidc_session_close, msm_vidc_inst_timeout, msm_vidc_core_deinit_locked). That ends the other sessions as well; the
++ * recovery starts it again. The hardware is left on, so that the caller can unmap the client's buffers before it drops the lock. Not 0
++ * when the firmware did not close the session itself. */
++int qcom_iris_core_close_session(struct qcom_iris_core *, struct qcom_iris_session *);
++/* Whether the wait for an answer goes on. A session error ends the wait for STOP, not the one for CLOSE. */
++static inline bool qcom_iris_core_answer_pending(const struct qcom_iris_core *c, const struct qcom_iris_session *s)
++{
++    return !s->responded && c->state == QcomIrisCoreInit && s->firmware_run == c->firmware_run && (s->state != QcomIrisError || s->closing);
++}
+ /* iris_hfi_isr_handler after the line was disabled: true when the caller enables the line again. */
+ bool qcom_iris_core_thread(struct qcom_iris_core *);
+-/* iris_sys_error_handler: deinit, then init again. */
++/* iris_sys_error_handler: deinit, then init again, of a core that is still in its error state. */
+ void qcom_iris_core_recover(struct qcom_iris_core *);
+ #ifdef __cplusplus
+ }
+diff -ruN a/include/QcomIrisSession.h b/include/QcomIrisSession.h
+--- a/include/QcomIrisSession.h	2026-12-27 14:24:34.748469103 +0800
++++ b/include/QcomIrisSession.h	2026-12-27 14:25:17.064130828 +0800
+@@ -142,6 +142,9 @@
+     struct qcom_iris_internal internal[QcomIrisInternalMax];
+     struct {uint32_t picture_type; bool data_corrupt, overflow, no_output;} frame_info;
+     bool responded;                  /* a waited-for response arrived */
++    bool closing;                    /* CLOSE was sent: only its answer counts from here */
++    bool closed;                     /* the firmware answered it: none of the session's buffers is in use any more */
++    unsigned firmware_run;           /* the core's when it got the session */
+     uint32_t last_error;
+     uint8_t packet[4096];            /* the session's command buffer (inst_hfi_gen2->packet) */
+ };
+@@ -151,8 +154,11 @@
+                             uint32_t session_id, bool encoder, enum qcom_iris_codec codec, uint32_t num_vpp_pipe);
+ /* iris_hfi_gen2_session_open: OPEN, the codec and (decoder) no default header. */
+ int qcom_iris_session_open(struct qcom_iris_session *);
+-/* iris_hfi_gen2_session_close, waiting for the firmware's answer; then every internal buffer is released. */
++/* iris_hfi_gen2_session_close, waiting for the firmware's answer, also after a session error. Not 0: the firmware
++ * may still use every buffer of the session (qcom_iris_core_close_session stops it then). */
+ int qcom_iris_session_close(struct qcom_iris_session *);
++/* Releases the internal buffers, after the close or once the firmware is stopped. */
++void qcom_iris_session_discard(struct qcom_iris_session *);
+ 
+ /* Decoder: the coded size from the stream's format description (iris_vdec_s_fmt on the OUTPUT queue). */
+ int qcom_iris_decoder_set_format(struct qcom_iris_session *, uint32_t coded_width, uint32_t coded_height);
+diff -ruN a/kernel/IrisMedia.cpp b/kernel/IrisMedia.cpp
+--- a/kernel/IrisMedia.cpp	2026-12-27 14:24:34.757755899 +0800
++++ b/kernel/IrisMedia.cpp	2026-12-27 14:25:17.064623565 +0800
+@@ -268,15 +268,15 @@
+     m->opened = true;
+     return 0;
+ }
++/* After it the firmware uses no buffer of the session, and the lock is not dropped any more: the client's may be unmapped. */
+ void closeIris(Media *m) {
+     struct qcom_iris_core *core = QcomIrisDeviceCore();
+     if (m->opened) {
+         if (m->iris.state == QcomIrisStreaming || m->iris.state == QcomIrisOutputStreaming) qcom_iris_session_stop(&m->iris, false);
+         if (m->iris.state == QcomIrisStreaming || m->iris.state == QcomIrisInputStreaming) qcom_iris_session_stop(&m->iris, true);
+-        qcom_iris_session_close(&m->iris);
+         m->opened = false;
+     }
+-    if (m->added && core) { qcom_iris_core_remove_session(core, &m->iris); m->added = false; }
++    if (m->added && core) { qcom_iris_core_close_session(core, &m->iris); m->added = false; }
+ }
+ 
+ /* The firmware's bit depth word: luma << 16 | chroma. */
+@@ -712,6 +712,7 @@
+     for (unsigned i = 0; i < MaxSessions; ++i) {
+         Media *m = gTable[i];
+         if (!m || !m->used || m->id != session || m->device != device) continue;
++        m->failed = true;   /* the wait for the firmware drops the lock: nothing new meanwhile */
+         closeIris(m);
+         unmapQueue(m, true);
+         unmapQueue(m, false);
+diff -ruN a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+--- a/kernel/VtHost.cpp	2026-12-27 14:24:34.757966472 +0800
++++ b/kernel/VtHost.cpp	2026-12-27 14:25:17.065118632 +0800
+@@ -994,6 +994,13 @@
+     s->captureStreaming = false;
+     uint32_t none[5] = {0, TypeCaptureMplane, MemoryUserPtr, 0, 0};
+     if (!r && (r = ioctl(s, IocReqbufs, none, sizeof none, sizeof none))) failed(104, r);
++    if (r) {
++        // The device may still write to the buffers and surfaces. They stay, and closeDevice lets them go after the device session.
++        IOLockLock(s->lock);
++        s->evict = true;
++        IOLockUnlock(s->lock);
++        return;
++    }
+     if (s->direct) giveSurfacesBack(s);
+     for (Mapped &m : s->capture) unmapBuffer(s, m);
+     s->direct = false;
+@@ -1002,8 +1009,8 @@
+     IOLockLock(s->surfaceLock);
+     s->knownCount = s->knownNext = 0;
+     IOLockUnlock(s->surfaceLock);
+-    if (!r && setUpCapture(s, true)) return;
+-    failed(105, r);
++    if (setUpCapture(s, true)) return;
++    failed(105, 0);
+     IOLockLock(s->lock);
+     s->evict = true;
+     IOLockUnlock(s->lock);
+@@ -2771,11 +2778,12 @@
+         if (s->outputStreaming) ioctl(s, IocStreamoff, &type, 4, 0);
+         type = TypeCaptureMplane;
+         if (s->captureStreaming) ioctl(s, IocStreamoff, &type, 4, 0);
++        unregisterSession(s);
++        iris_media_close(s->device, s->v4l2);
++        // Only now is the device done with every buffer: a STREAMOFF that failed gave none back.
+         for (Mapped &m : s->output) unmapBuffer(s, m);
+         if (s->direct) giveSurfacesBack(s);
+         for (Mapped &m : s->capture) unmapBuffer(s, m);
+-        unregisterSession(s);
+-        iris_media_close(s->device, s->v4l2);
+     }
+     s->open = s->outputStreaming = s->captureStreaming = s->fast = s->direct = s->streamChange = false;
+     s->captureCount = 0;
+diff -ruN a/src/IrisCore.c b/src/IrisCore.c
+--- a/src/IrisCore.c	2026-12-27 14:24:34.748507089 +0800
++++ b/src/IrisCore.c	2026-12-27 14:25:17.064515769 +0800
+@@ -8,6 +8,11 @@
+ #include <errno.h>
+ #endif
+ 
++static void fail_sessions(struct qcom_iris_core *c, uint32_t type)
++{
++    for (unsigned i = 0; i < QcomIrisMaxSessions; ++i)
++        if (c->sessions[i]) qcom_iris_session_fail(c->sessions[i], type);
++}
+ static void note(struct qcom_iris_core *c, const char *text) {if (c->ops->log) c->ops->log(c->ops->context, text);}
+ 
+ void qcom_iris_core_setup(struct qcom_iris_core *c, const struct qcom_iris_core_ops *ops, const struct qcom_iris_vpu_io *vpu,
+@@ -100,12 +105,15 @@
+     c->suspended = false;
+     c->last_busy_ms = c->ops->now_ms(c->ops->context);
+     /* iris_wait_for_system_response, the lock dropped */
+-    if (!c->ops->wait_init(c->ops->context, QCOM_IRIS_RESPONSE_TIMEOUT_MS)) {
+-        c->state = QcomIrisCoreError;
+-        note(c, "iris: no answer to the system init");
+-        return -ETIMEDOUT;
+-    }
+-    return c->state == QcomIrisCoreInit ? 0 : -EIO;
++    const bool answered = c->ops->wait_init(c->ops->context, QCOM_IRIS_RESPONSE_TIMEOUT_MS);
++    if (answered && c->state == QcomIrisCoreInit) return 0;
++    /* Off again, so that the next one that opens tries anew (msm_video.ko, msm_vidc_core_init_wait): in the error state every later
++     * open was refused until the tablet was started again. */
++    note(c, answered ? "iris: the firmware refused the system init" : "iris: no answer to the system init");
++    c->state = QcomIrisCoreError;
++    fail_sessions(c, QCOM_IRIS_ERROR_STOPPED);
++    qcom_iris_core_deinit(c);
++    return answered ? -EIO : -ETIMEDOUT;
+ firmware:
+     c->ops->unload_firmware(c->ops->context);
+ power:
+@@ -120,7 +128,8 @@
+     /* pm_runtime_resume_and_get first: the firmware is unloaded and the core powered off from the resumed state */
+     const int resumed = c->suspended ? qcom_iris_core_get(c) : (c->usage++, 0);
+     if (c->state != QcomIrisCoreDeinit) {
+-        c->ops->unload_firmware(c->ops->context);
++        if (!c->halted) {c->ops->unload_firmware(c->ops->context); c->firmware_run++;}
++        c->halted = false;
+         if (!resumed) power_off(c);
+         c->state = QcomIrisCoreDeinit;
+     }
+@@ -226,7 +235,7 @@
+ int qcom_iris_core_add_session(struct qcom_iris_core *c, struct qcom_iris_session *s)
+ {
+     for (unsigned i = 0; i < QcomIrisMaxSessions; ++i)
+-        if (!c->sessions[i]) {c->sessions[i] = s; return 0;}
++        if (!c->sessions[i]) {c->sessions[i] = s; s->firmware_run = c->firmware_run; return 0;}
+     return -EBUSY;   /* iris_check_session_supported: max_session_count */
+ }
+ 
+@@ -242,11 +251,28 @@
+     c->last_error = type;
+     c->state = QcomIrisCoreError;
+     note(c, "iris: system error");
+-    for (unsigned i = 0; i < QcomIrisMaxSessions; ++i)
+-        if (c->sessions[i]) qcom_iris_session_fail(c->sessions[i], type);
++    fail_sessions(c, type);
+     c->ops->schedule_recovery(c->ops->context, QCOM_IRIS_RECOVERY_MS);
+ }
+ 
++int qcom_iris_core_close_session(struct qcom_iris_core *c, struct qcom_iris_session *s)
++{
++    /* On until everything is unmapped, also for a session of an earlier run, which sends nothing. */
++    const bool awake = c->state == QcomIrisCoreInit && !qcom_iris_core_get(c);
++    const int ret = s->firmware_run == c->firmware_run ? qcom_iris_session_close(s) : -EIO;
++    qcom_iris_core_remove_session(c, s);
++    if (ret && s->firmware_run == c->firmware_run) {   /* not one that was started during the wait */
++        note(c, "iris: session not closed, the firmware is stopped");
++        c->ops->unload_firmware(c->ops->context);
++        c->halted = true;
++        c->firmware_run++;
++        system_error(c, QCOM_IRIS_ERROR_STOPPED);
++    }
++    qcom_iris_session_discard(s);
++    if (awake) qcom_iris_core_put(c);
++    return ret;
++}
++
+ static void handle(struct qcom_iris_core *c, uint32_t size)
+ {
+     if (!qcom_iris_hfi_valid(c->message, size)) {system_error(c, 0); return;}
+@@ -296,6 +322,7 @@
+ 
+ void qcom_iris_core_recover(struct qcom_iris_core *c)
+ {
++    if (c->state != QcomIrisCoreError) return;
+     c->recoveries++;
+     qcom_iris_core_deinit(c);
+     qcom_iris_core_init(c);
+diff -ruN a/src/IrisSession.c b/src/IrisSession.c
+--- a/src/IrisSession.c	2026-12-27 14:24:34.748762136 +0800
++++ b/src/IrisSession.c	2026-12-27 14:25:17.064393723 +0800
+@@ -826,18 +826,27 @@
+     return r;
+ }
+ 
++static int send_close(struct qcom_iris_session *s)
++{
++    if (s->closing) return 0;
++    s->responded = false;
++    const int r = command(s, HFI_CMD_CLOSE, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED | HFI_HOST_FLAGS_NON_DISCARDABLE,
++                          HFI_PORT_NONE, HFI_PAYLOAD_NONE, NULL, 0);
++    s->closing = !r;
++    return r;
++}
+ int qcom_iris_session_close(struct qcom_iris_session *s)
+ {
+-    int r = 0;
+-    if (s->state != QcomIrisDeinit) {
+-        s->responded = false;
+-        r = command(s, HFI_CMD_CLOSE, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED | HFI_HOST_FLAGS_NON_DISCARDABLE,
+-                    HFI_PORT_NONE, HFI_PAYLOAD_NONE, NULL, 0);
+-        if (!r && !s->ops->wait(s->ops->context, s, HW_RESPONSE_TIMEOUT_MS)) r = -ETIMEDOUT_;
+-    }
++    if (s->state == QcomIrisDeinit) return 0;
++    const int r = send_close(s);
++    if (r) return r;
++    if (!s->closed) s->ops->wait(s->ops->context, s, HW_RESPONSE_TIMEOUT_MS);
++    return s->closed ? 0 : -ETIMEDOUT_;
++}
++void qcom_iris_session_discard(struct qcom_iris_session *s)
++{
+     for (unsigned k = 0; k < QcomIrisInternalMax; ++k) if (s->internal[k].type) destroy_internal(s, &s->internal[k]);
+     s->state = QcomIrisDeinit;
+-    return r;
+ }
+ 
+ int qcom_iris_decoder_set_format(struct qcom_iris_session *s, uint32_t w, uint32_t h)
+@@ -1065,9 +1074,7 @@
+                     port_of(s, input), HFI_PAYLOAD_NONE, NULL, 0);
+     if (!r && !s->ops->wait(s->ops->context, s, HW_RESPONSE_TIMEOUT_MS)) r = -ETIMEDOUT_;
+     if (r) {
+-        /* iris_kill_session */
+-        command(s, HFI_CMD_CLOSE, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED | HFI_HOST_FLAGS_NON_DISCARDABLE,
+-                HFI_PORT_NONE, HFI_PAYLOAD_NONE, NULL, 0);
++        send_close(s);   /* iris_kill_session; the close waits for the answer */
+         s->state = QcomIrisError;
+         return r;
+     }
+@@ -1248,14 +1255,15 @@
+ {
+     switch (p->type) {
+     case HFI_CMD_CLOSE:
+-        if (!(p->flags & HFI_FW_FLAGS_SUCCESS)) s->state = QcomIrisError;
+-        s->responded = true;
++        if (!(p->flags & HFI_FW_FLAGS_SUCCESS)) s->state = QcomIrisError;   /* closed all the same (msm_video.ko, handle_session_close) */
++        s->responded = s->closed = true;
+         if (s->ops->signal) s->ops->signal(s->ops->context, s);
+         break;
+     case HFI_CMD_STOP:
+         /* iris_hfi_gen2_handle_session_stop: the raw port pauses the CAPTURE side, the bitstream port the OUTPUT side */
+         if (p->port == port_of(s, false)) change_sub_state(s, 0, QcomIrisSubOutputPause);
+         else if (p->port == port_of(s, true)) change_sub_state(s, 0, QcomIrisSubInputPause);
++        if (s->closing) break;   /* too late: it must not pass for the answer to CLOSE */
+         s->responded = true;
+         if (s->ops->signal) s->ops->signal(s->ops->context, s);
+         break;
