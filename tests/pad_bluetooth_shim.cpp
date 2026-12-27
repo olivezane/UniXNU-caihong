@@ -41,7 +41,33 @@ static std::vector<uint8_t> update(PadBtVscShim &s, uint16_t handle, uint16_t la
 static unsigned latency(const std::vector<uint8_t> &f) { return f[10] | f[11] << 8; }
 static unsigned timeout(const std::vector<uint8_t> &f) { return f[12] | f[13] << 8; }
 
+// The own address type that the chip sees in 0x2041 and 0x200b when macOS asks for `type`.
+static void scan(PadBtVscShim &s, uint8_t type, uint8_t sees) {
+    in = {0x01, 0x41, 0x20, 8, type, 0, 1, 0, 0x30, 0, 0x30, 0};
+    assert(s.pullFrame(take) == 1 && s.txHave == 12 && s.txBuf[4] == sees); s.consumeForwarded();
+    in = {0x01, 0x0b, 0x20, 7, 0, 0x30, 0, 0x30, 0, type, 0};
+    assert(s.pullFrame(take) == 1 && s.txHave == 11 && s.txBuf[9] == sees); s.consumeForwarded();
+}
+static void randomAddress(PadBtVscShim &s, uint8_t status, size_t piece) {
+    in = {0x01, 0x05, 0x20, 6, 1, 2, 3, 4, 5, 0x46};
+    assert(s.pullFrame(take) == 1 && s.txHave == 10); s.consumeForwarded();
+    receive(s, {0x04, 0x0e, 4, 1, 0x05, 0x20, status}, piece);
+}
+
 int main() {
+    for (size_t piece = 1; piece < 9; ++piece)
+        for (size_t some : {size_t(1), size_t(3), SIZE_MAX}) {
+            static PadBtVscShim s; s = {}; s.reset();
+            accept = some;
+            scan(s, 3, 2); scan(s, 1, 0); scan(s, 0, 0);
+            randomAddress(s, 0x0c, piece); scan(s, 3, 2);                       // refused: a connection request was pending
+            receive(s, {0x04, 0x0e, 4, 1, 0x06, 0x20, 0}, piece); scan(s, 3, 2); // the answer to another command
+            receive(s, {0x04, 0x0f, 4, 0, 1, 0x05, 0x20}, piece); scan(s, 3, 2); // Command Status
+            randomAddress(s, 0, piece); scan(s, 3, 3); scan(s, 1, 1);
+            randomAddress(s, 0x0c, piece); scan(s, 3, 3);                       // the first one still holds
+            in = {0x01, 0x03, 0x0c, 0};
+            assert(s.pullFrame(take) == 1); s.consumeForwarded(); scan(s, 3, 2); // reset
+        }
     for (uint8_t sub : {0x01, 0x0a, 0x29})
         for (size_t piece = 1; piece < 40; ++piece)
             for (size_t some : {size_t(1), size_t(3), SIZE_MAX}) {

@@ -39,14 +39,16 @@ struct PadBtVscShim {
     uint16_t vscOpcodes[24];
     uint32_t stdErrors;
     uint32_t lastStdError;
+    // Set by the controller's answer, not by the command: it refuses 0x2005 (0x0C) while it scans or a connection request is pending
+    // (Core Spec 7.8.4). Taken as set, the next scan kept its random address, failed with 0x12 and bluetoothd exited at a wake.
     bool hasRandomAddress;
     uint32_t leSanitizeLogs;
     uint32_t leSanitizedCount;
     uint8_t lastScanEnable;
 
-    // The official keyboard goes silent about 2 s after its last data when it may skip 22 connection events, which is what macOS gives every
-    // LE keyboard; the link then times out (reason 0x08), every 4 s. It asks for no skipped events and 5 s itself, and macOS refuses that.
-    // So its own two values go into macOS's command. Other devices keep what macOS chooses.
+    // The official keyboard asks for no skipped connection events and a timeout of 5 s (its firmware does so once per start); macOS refuses and
+    // gives every LE keyboard 22 events and 2 s. So its own two values go into macOS's command. The drops every 4 s that this was made for came
+    // from the keyboard restarting itself (PadPogoPower.h). Other devices keep what macOS chooses.
     struct Link { uint64_t peer; uint16_t handle; } links[8];
     uint32_t linkPos, linkFixes;
     uint64_t keyboard;                                    // pad_cover::addressKey(), 0 while unknown
@@ -102,8 +104,6 @@ struct PadBtVscShim {
     void sanitizeStandardCmd(uint16_t opcode, uint8_t *params, uint8_t plen) {
         if (opcode == 0x0c03u) {
             hasRandomAddress = false;
-        } else if (opcode == 0x2005u && plen == 6u) {
-            hasRandomAddress = true;
         } else if (opcode == 0x200bu && plen == 7u) {
             // HCI_LE_Set_Scan_Parameters: Core Spec 7.8.11 forbids enabling
             // scanning with Own_Address_Type 0x01/0x03 (Random/RPA-Random)
@@ -252,6 +252,8 @@ struct PadBtVscShim {
         ++f.pos;
         if (logPatch && f.pos == sizeof(f.hdr)) noteEvent(f);
         if (f.pos >= f.total) {
+            if (logPatch && f.pos == 7 && f.hdr[0] == 0x04 && f.hdr[1] == 0x0e && f.hdr[4] == 0x05 && f.hdr[5] == 0x20 && !f.hdr[6])
+                hasRandomAddress = true;                  // Command Complete of 0x2005, accepted
             f.pos = 0;
             f.total = 0;
             f.patchCmdMask = false;

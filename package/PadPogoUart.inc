@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // OPD2404 Tinno one-wire cover, QUP1 SE7. The worker is the sole UART/HID owner.
 #include <sys/errno.h>
+#include "PadPogoPower.h"
 extern "C" IOService *opd2404_pogo_attach(IOService *, void *, void *, const uint8_t *, unsigned);
 extern "C" void opd2404_pogo_close(IOService *);
 extern "C" IOReturn opd2404_pogo_send(IOService *, const uint8_t *, unsigned);
@@ -392,13 +393,15 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
         }
         return opd2404_pogo_keys(kb, merged);
     };
-    unsigned low = 0, attempts = 0, battQueryStep = 0;
+    unsigned attempts = 0, battQueryStep = 0;
     uint16_t activeConsumer = 0;
     uint8_t lastBattLevel = 0, lastBattCharge = 0, lastBattRaw = 0;
     int lastBattMa = -1;
     bool haveBattLevel = false;
-    uint64_t lastFrame = pogoTicks(), lastTx = 0, lastBattTx = 0, lastClients = 0, timerHz;
+    uint64_t lastTx = 0, lastBattTx = 0, lastClients = 0, timerHz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(timerHz));
+    PadPogoPower supply(timerHz);
+    supply.on(pogoTicks());
     unsigned serviced = __atomic_load_n(&pogoIrqs, __ATOMIC_ACQUIRE);
     bool irqWorking = false, timedOut = false;
     const bool irqRegistered = armcpu_spi_attach(pogoIntid, false, pogoReceiverIrq, nullptr, nullptr, nullptr) == kIOReturnSuccess;
@@ -455,18 +458,18 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
                 }
                 writeRegister(rail, 4, 0);
                 powered = false;
-                low = attempts = 0;
+                supply.off(now);
+                attempts = 0;
                 rx = {};
             }
             IOSleep(50);
             continue;
         }
         if (!powered) {
-            low = detect ? 0 : low + 1;
-            if (low >= 3) {
+            if (supply.start(now, !detect)) {
                 writeRegister(rail, 4, 2);
                 powered = true;
-                lastFrame = now;
+                supply.on(now);
             }
             IOSleep(10);
             continue;
@@ -496,7 +499,7 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
                 for (unsigned j = 0; j < bytes; ++j, word >>= 8) {
                     POGO_COUNT(bytes);
                     if (!rx.feed(uint8_t(word))) continue;
-                    lastFrame = now;
+                    supply.heard();
                     POGO_COUNT(frames);
                     if (rx.frame[3] == 0x2f && rx.frame[4] >= 4) {
                         POGO_COUNT(syncs);
@@ -668,7 +671,6 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
                     attempts = 0;
                     needWakeAck = true;
                     wakeDeadline = now + 2 * timerHz;
-                    lastFrame = now;
                 }
                 coverLcdAsleep = wantCoverSleep;
                 lastTx = now;
@@ -696,11 +698,9 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
         }
         const bool coverSleepHold = (keyboard && coverLcdAsleep) ||
             (opd2404_system_sleep_in_progress && opd2404_system_sleep_in_progress());
-        if (coverSleepHold) {
-            lastFrame = now;
-        }
+        if (coverSleepHold || needWakeAck) supply.heard();
         const bool wakeAckExpired = keyboard && !coverSleepHold && needWakeAck && wakeDeadline && now >= wakeDeadline;
-        if (wakeAckExpired || (!coverSleepHold && now - lastFrame >= 3 * timerHz)) {
+        if (wakeAckExpired || supply.dead(now)) {
             if (keyboard) {
                 opd2404_pogo_close(keyboard);
                 const uint8_t released[8]{};
@@ -738,9 +738,9 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
             }
             writeRegister(rail, 4, 0);
             powered = false;
-            low = attempts = 0;
+            supply.off(now);
+            attempts = 0;
             rx = {};
-            IOSleep(100);
         } else if (irqRegistered) {
             if ((readRegister(se, SE_GENI_RX_FIFO_STATUS) & 0x1ffffff) != 0) {
                 timedOut = false;
