@@ -159,3 +159,4 @@ Needed settings, all in `build_first_boot.sh`:
 
 Official documentation: [porting steps](https://unixnu.com/porting/steps), [driver adaptation](https://unixnu.com/porting/drivers). The same pages are in `../UniXNU/docs/porting`.
 Before GPU or display work also look in [UniXNU/LLM-Docs](https://github.com/UniXNU/LLM-Docs) for known limits and rejected ways; its measurements are from `sheng` (Adreno 740).
+The pages can differ from the code. Before you follow one, look at what the current [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) does (`board.toml`, `package/`); the code is right.
