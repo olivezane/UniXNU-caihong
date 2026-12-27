@@ -22,7 +22,7 @@
  enum { kScanTypeCached = 3 };
  // events
 -enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10 };
-+enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10, kEvScanCacheUpdated = 15 };
++enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10, kEvScanCacheUpdated = 15, kEvDriverAvailable = 55 };
  // results of an association, as the framework numbers them
  enum { kAssocPending = 0, kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
  
@@ -44,7 +44,7 @@
  uint32_t gRxBatchSizes[7];   // batches of 1, 2-3, 4-7, 8-15, 16-31, 32-63 and 64 frames
  uint32_t gTxRefused;         // frames the module's transmit queue did not take
  // log-wifi=1: the time each stage of a received frame takes on the WiFi thread (mach time units) and the order of TCP segments.
-@@ -177,7 +190,12 @@
+@@ -177,7 +190,21 @@
    msg.dv[0].data_length = sizeof name; msg.dv[0].data_ptr = name;
    msg.dv[1].data_length = static_cast<uint32_t>(length); msg.dv[1].data_ptr = const_cast<void *>(payload);
    const int error = sheng_kev_post(&msg);
@@ -55,10 +55,19 @@
 +    if (code == kEvScanCacheUpdated) scanCacheLogged++;
 +    log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);
 +  }
++}
++// airportd (26C91, _bsd_80211_event_callback) refuses every automatic join with "driver not available" until this event says otherwise
++// for an interface that came after the daemon's start, as en0 does here. A change from 0 to 1 makes it join at once.
++struct driver_available27 { uint32_t version, flags, available, event, reason, subreason, minor; char text[4]; };
++static_assert(sizeof(driver_available27) == 32 && __builtin_offsetof(driver_available27, available) == 8 &&
++              __builtin_offsetof(driver_available27, text) == 0x1c, "26C91 driver availability event");
++void post_driver_available(bool available) {
++  driver_available27 event{}; event.available = available;
++  post_event(kEvDriverAvailable, &event, sizeof event);
  }
  // link state for the network configuration: the interface's flags and the stack's own link events
  void post_link(bool up) {
-@@ -245,9 +263,29 @@
+@@ -245,9 +272,29 @@
  }
  
  // ---- what the module tells us ----
@@ -90,7 +99,7 @@
  void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }
  void on_connect_done(int result) {
    if (!gPower || gLinkSuppressed) {
-@@ -258,6 +296,7 @@
+@@ -258,6 +305,7 @@
    if (result == NW_RES_OK && snapshot.state != NW_STA_UP) {
      log(6, "wifi-net: ignore authorization without an active link"); return;
    }
@@ -98,10 +107,16 @@
    gAssocResult = result == NW_RES_OK ? kAssocOk : result == NW_RES_BAD_KEY ? kAssocBadKey : result == NW_RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
    const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
    log(6, "wifi-net: join finished: module result %d", result);
-@@ -275,7 +314,17 @@
+@@ -275,7 +323,23 @@
    gAssocResult = kAssocFailed;
    post_link_down(true, reason);
  }
++// The radio's firmware was started again: the joins the daemon tried meanwhile failed, so it is told to join now.
++extern "C" void opd2404_wifi_radio_restarted(void) {
++  if (!gPower) return;
++  log(6, "wifi-net: the radio is back, the daemon may join");
++  post_driver_available(false); post_driver_available(true);
++}
 +extern "C" void opd2404_wifi_notify_link_lost(int reason) {
 +  if (!gPower || gLinkSuppressed) return;
 +  on_link_lost(reason);
@@ -116,7 +131,7 @@
    if (!gPower || gLinkSuppressed || status->state != NW_STA_UP || status->signal_dbm >= 0) return;
    link_event event{}; event.rssi = status->signal_dbm;
    event.noise = static_cast<uint16_t>(-95); event.snr = status->signal_dbm > -95 ? status->signal_dbm + 95 : 0;
-@@ -291,6 +340,11 @@
+@@ -291,6 +355,11 @@
      if (n >= 42 && shown[out]++ < 12) log(6, "wifi-net: arp %s op %u %u.%u.%u.%u asks %u.%u.%u.%u", dir, e[21], e[28], e[29], e[30], e[31], e[38], e[39], e[40], e[41]);
      return; }
    if (type == 0x86dd) { k.ip6++; return; }
@@ -128,7 +143,7 @@
    if (type != 0x0800 || n < 34) { k.other++; return; }
    k.ip4++; const uint8_t *ip = e + 14; const unsigned ihl = (ip[0] & 15) * 4;
    if (ip[9] != 17 || n < 14 + ihl + 8) return;
-@@ -382,15 +436,17 @@
+@@ -382,15 +451,17 @@
  }
  void flush_rx() {
    if (gRxHead) {
@@ -151,7 +166,7 @@
    }
    // The spare packets of a refill (at most 15) wait for the next batch instead of being freed and allocated again around every
    // batch of a few frames. They are parked where the traffic thread finds them: it frees them when a second passes without a batch.
-@@ -464,11 +520,11 @@
+@@ -464,11 +535,11 @@
    const uint8_t *frame = static_cast<const uint8_t *>(mbuf_data(m)); const size_t held = mbuf_len(m);
    note_frame(frame, held, false);
    if (gRxProfile) note_order(frame, held);
@@ -166,7 +181,7 @@
    if (gRxPendingPackets >= 64) flush_rx();
  }
  int flat_read(void *context, size_t offset, void *destination, size_t length) { memcpy(destination, static_cast<uint8_t *>(context) + offset, length); return 0; }
-@@ -477,19 +533,44 @@
+@@ -477,19 +548,44 @@
  
  // ---- the interface ----
  int mbuf_read(void *context, size_t offset, void *destination, size_t length) { return mbuf_copydata(static_cast<mbuf_t>(context), offset, length, destination); }
@@ -216,7 +231,7 @@
  }
  void if_event_stub(ifnet_t, const struct kev_msg *) {}
  #if SHENG_WIFI_ETHERNET
-@@ -497,10 +578,16 @@
+@@ -497,10 +593,16 @@
  #endif
  
  // ---- Apple80211 ----
@@ -235,7 +250,7 @@
  // The time the network was heard goes out with the record: now on the clock that counts sleep, less the age (WifiScanResult.h).
  void fill_result(scan_result &r, const nw_bss_info &b, uint32_t requestBytes) {
    memset(&r, 0, sizeof r); r.version = 1; fill_channel(r.ch, b.freq_mhz); r.noise_known = 1; r.noise = -95; r.rssi = b.signal_dbm; r.snr = b.signal_dbm + 95;
-@@ -535,7 +622,7 @@
+@@ -535,7 +637,7 @@
    if (rq.req_kernel) { memcpy(dst, reinterpret_cast<const void *>(rq.req_data), n); return 0; }
    return copyin(rq.req_data, dst, n);
  }
@@ -244,7 +259,7 @@
    // Select only an observed wire layout, never infer it from credential contents.
    if (rq.req_len != sizeof(assoc_request) && rq.req_len != sizeof(assoc_request27)) {
      log(4, "wifi-net: unsupported association layout: %u bytes", rq.req_len);
-@@ -546,15 +633,25 @@
+@@ -546,15 +648,25 @@
    if (!error) {
      if (rq.req_len == sizeof(assoc_request27)) {
        if (wire.current.version != 1) error = EINVAL;
@@ -272,7 +287,16 @@
  unsigned gResultsShown;
  // The regulatory country as the access points announce it (802.11d: the Country element, id 7, of the strongest network that has one), else "XX".
  void country(char cc[3]) {
-@@ -634,7 +731,7 @@
+@@ -581,7 +693,7 @@
+   uint32_t *w = reinterpret_cast<uint32_t *>(out.raw);
+   if (set) {
+     switch (type) {
+-    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; gUserJoin = true; gPower = in[2] != 0; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0); return 0; }
++    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; gUserJoin = true; gPower = in[2] != 0; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0); post_driver_available(true); return 0; }
+     case kScanReq: case kScanReqMultiple: {
+       if (!gPower) return ENETDOWN;
+       if (gLinkSuppressed) {
+@@ -634,7 +746,7 @@
      case kAssociate: {
        assoc_parameters a{};
        struct Clear { assoc_parameters &p; ~Clear() { memset(&p, 0, sizeof p); } } clear{a};
@@ -281,7 +305,7 @@
        if (!a.ssid_length || a.ssid_length > 32 || a.key_length > 64) return EINVAL;
        // The station accepts open networks, WPA passphrases and a 32-byte PMK.
        // Do not silently interpret an unknown cipher as a password or an open network.
-@@ -661,13 +758,34 @@
+@@ -661,13 +773,34 @@
        gUserJoin = true; gLinkSuppressed = false;
        __atomic_store_n(&gJoinPending, true, __ATOMIC_RELEASE);
        log(6, "wifi-net: join: layout %u, ssid length %u, bssid given %d, key length %u cipher %u", rq.req_len, a.ssid_length, hasBssid, a.key_length, a.key_cipher);
@@ -318,7 +342,7 @@
      case kAbortScan: return 0;   // accepted; a running scan still runs to its end (seconds) and reports it
      default: return EOPNOTSUPP;
      }
-@@ -676,13 +794,31 @@
+@@ -676,13 +809,31 @@
    case kPower: w[0] = 1; w[1] = 1; w[2] = gPower && st.state != NW_STA_OFF ? 1 : 0; return copy_out(rq, w, 24);
    case kState: return answer_value(rq, static_cast<uint32_t>(gPower ? map_state(st.state) : 0));
    case kOpMode: return answer_value(rq, 1);   // station
@@ -353,7 +377,7 @@
    case kRssi: case kNoise: {   // {version, radios, unit (0: dBm), per chain[4], aggregate, extension per chain[4], its aggregate}
      if (type == kRssi && st.state != NW_STA_UP) return ENOENT;
      const uint32_t v = static_cast<uint32_t>(type == kRssi ? static_cast<int32_t>(st.signal_dbm) : -95);
-@@ -694,8 +830,31 @@
+@@ -694,8 +845,31 @@
    case kAssociateResult: return answer_value(rq, static_cast<uint32_t>(gAssocResult));
    case kSupportedChannels: case kHwSupportedChannels: {
      out.chans.version = 1; unsigned n = 0;
@@ -387,7 +411,7 @@
      out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
    case kScanResult: {
      // A held network that has not been heard for a minute is passed over (WifiScanPolicy.h).
-@@ -979,7 +1138,7 @@
+@@ -979,7 +1153,7 @@
      for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i)
        if (!nw_wifi_bss_get(i, &b) && b.ssid_len == sl && !memcmp(b.ssid, ssid, sl)) { found = true; break; }
      log(6, "wifi-net: auto join round %u: %d networks seen, wanted one %s", round, nw_wifi_bss_count(), found ? "found" : "not found");
@@ -396,7 +420,7 @@
      else nw_wifi_scan(nullptr, 0);
    }
    memset(psk, 0, sizeof psk);
-@@ -1036,6 +1195,15 @@
+@@ -1036,6 +1210,15 @@
    for (unsigned waited = 0; !(attached = sheng_ethernet_wifi_attach(ethernet_output, request, kernelRequest)) && waited < 30000; waited += 100) IOSleep(100);
    if (!attached) { log(3, "wifi-net: no Ethernet controller (ethernet=1) to carry the module's frames"); return; }
    gIf = sheng_ethernet_ifnet();

@@ -43,6 +43,6 @@ def stage(destination: Path, tests: bool = False) -> Path:
 
 if __name__ == "__main__":
     copy = stage(ROOT / "out/wifi-wcn7850/module-test", tests=True)
-    # The two share no output and run side by side.
-    runs = [subprocess.Popen([sys.executable, copy / "tools" / test]) for test in ("test-supplicant.py", "test-mainline-runtime.py")]
+    # They share no output and run side by side.
+    runs = [subprocess.Popen([sys.executable, copy / "tools" / test]) for test in ("test-supplicant.py", "test-mainline-runtime.py", "test-control-endpoint.py")]
     raise SystemExit(max(abs(run.wait()) for run in runs))

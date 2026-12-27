@@ -24,6 +24,7 @@ sys.path.insert(0, str(root / "scripts"))
 from pad_wifi_module import stage
 patched = stage(root / "out/wifi-wcn7850/module")
 control_path = Path("src/nw_cfg80211_control.c")
+endpoint_path = Path("src/nw_control.c")
 runtime_path = Path("shim/src/lx_rt.c")
 runtime_source = (module / runtime_path).read_text()
 poll_limit = "return g_irq_polling && maximum > 1 ? 1 : maximum;"
@@ -161,7 +162,29 @@ new_dp_peer_find = """\tif (peer_id >= ATH12K_DP_PEER_ID_INVALID)
 if dp_peer_source.count(old_dp_peer_find) != 1:
     raise SystemExit("Review ath12k dp_peer.c peer_id == 0 lookup check")
 board_dp_peer = output / "opd2404" / dp_peer_path.name
-board_dp_peer.write_text(dp_peer_source.replace(old_dp_peer_find, new_dp_peer_find, 1))
+dp_peer_source = dp_peer_source.replace(old_dp_peer_find, new_dp_peer_find, 1)
+
+# Peer tables while the firmware starts again: ath12k_core_reconfigure_on_crash() frees them and then waits for the firmware. The shim
+# runs other work in that wait, and a station removed in it (ath12k_mac_op_sta_statistics) read the freed table: panic of 2026-12-27.
+# patches/wifi/module/40-restart.patch keeps requests out of that time; mac80211's own timers can still come.
+def without_table(source, table, name, places):
+    for before, after in places:
+        if source.count(before) != 1:
+            raise SystemExit(f"Review ath12k {name}: {before.strip().splitlines()[0]}")
+        source = source.replace(before, f"\tif (!{table})\n\t\treturn {after};\n\n" + before)
+    return source
+board_dp_peer.write_text(without_table(dp_peer_source, "dp->rhead_peer_addr", "dp_peer.c", (
+    ("\treturn rhashtable_lookup_fast(dp->rhead_peer_addr, addr,", "NULL"),
+    ("\ttmp = rhashtable_lookup_get_insert_fast(dp->rhead_peer_addr,", "-ESHUTDOWN"),
+    ("\tret = rhashtable_remove_fast(dp->rhead_peer_addr,", "0"),
+)))
+peer_path = Path("out/ath12k-src/peer.c")
+board_peer = output / "opd2404" / peer_path.name
+board_peer.write_text(without_table((module / peer_path).read_text(), "ab->rhead_sta_addr", "peer.c", (
+    ("\treturn rhashtable_lookup_fast(ab->rhead_sta_addr, addr,", "NULL"),
+    ("\ttmp = rhashtable_lookup_get_insert_fast(ab->rhead_sta_addr,", "-ESHUTDOWN"),
+    ("\tret = rhashtable_remove_fast(ab->rhead_sta_addr,", "0"),
+)))
 
 dp_rx_path = Path("out/ath12k-src/dp_rx.c")
 dp_rx_source = (module / dp_rx_path).read_text()
@@ -204,7 +227,7 @@ board_mainline.write_text(mainline_source.replace(old_join_pick, new_join_pick, 
 
 # OPD2404 / WCN7850 live PHY mode, channel width, wiphy channels & country code (nw_wifi.c):
 wifi_c_path = Path("src/nw_wifi.c")
-wifi_c_source = (module / wifi_c_path).read_text()
+wifi_c_source = (patched / wifi_c_path).read_text()
 old_link_state_tail = """  struct nw_wifi_status updated; nw_wifi_status_get(&updated);
   snprintf(text, size, "freq %u rssi %d tx %u.%u Mbps flags %x mcs %u nss %u bw-code %u gi %u",
            state.freq_mhz, updated.signal_dbm, rate / 10, rate % 10, info.txrate.flags, info.txrate.mcs,
@@ -307,13 +330,17 @@ overrides = (
     f"        src = Path({str(board_mainline)!r})\n"
     f"    elif src == module / {wifi_c_path.as_posix()!r}:\n"
     f"        src = Path({str(board_wifi_c)!r})\n"
+    f"    elif src == module / {peer_path.as_posix()!r}:\n"
+    f"        src = Path({str(board_peer)!r})\n"
+    f"    elif src == module / {endpoint_path.as_posix()!r}:\n"
+    f"        src = Path({str(patched / endpoint_path)!r})\n"
     f"    elif src == module / {control_path.as_posix()!r}:\n"
     f"        src = Path({str(patched / control_path)!r})\n"
 )
 source = source.replace(job, overrides + job)
 source = source.replace(
     "keep.add('_nw_wifi_set_platform')",
-    "keep.update({'_nw_wifi_set_platform', '_opd2404_wifi_phy_info', '_opd2404_wifi_supported_freqs', '_opd2404_wifi_set_country', '_opd2404_wifi_offer', '_nw_wifi_power_save', '_nw_wifi_power_save_state', "
+    "keep.update({'_nw_wifi_set_platform', '_opd2404_wifi_phy_info', '_opd2404_wifi_supported_freqs', '_opd2404_wifi_set_country', '_opd2404_wifi_offer', '_nw_wifi_restarts', '_nw_wifi_power_save', '_nw_wifi_power_save_state', "
     "'_opd2404_wifi_connect_enterprise', '_opd2404_wifi_login_state', '_opd2404_wifi_master_key'})",
 )
 os.environ.update(UNIXNU_XNU_ARCH="arm64e", UNIXNU_IOS_VERSION="27.0", UNIXNU_TOOLCHAIN=str(prefix))

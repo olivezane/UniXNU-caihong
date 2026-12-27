@@ -1,0 +1,50 @@
+--- a/tests/control_endpoint_test.c
++++ b/tests/control_endpoint_test.c
+@@ -49,9 +49,13 @@
+ static void wake(void *context) { (void)context; __atomic_fetch_add(&wakes, 1u, __ATOMIC_RELAXED); }
+ static void owner_opened(void *context, uint64_t id) { (void)context; assert(!socket_callback && id == session); opened++; }
+ static void owner_closed(void *context, uint64_t id) { (void)context; assert(!socket_callback && id); closed++; }
++void nw_wifi_hold_while(bool (*check)(void));
++static bool holding, hold_in_request;
++static bool is_holding(void) { return holding; }
+ static int request(void *context, uint64_t id, const struct nw_control_view *view, struct nw_control_builder *reply) {
+   (void)context; assert(!socket_callback && !in_dispatch && id == session); in_dispatch = true; dispatched++;
+   lx_delay_ms(1); /* A wait must not reenter the control dispatcher. */
++  if (hold_in_request) { hold_in_request = false; holding = true; }
+   nw_control_reply_state(reply, 7, NW_CONTROL_OK);
+   int status = NW_CONTROL_OK;
+   if (view->header.operation == NW_CONTROL_SET_KEY) {
+@@ -81,6 +85,7 @@
+ }
+ int main(void) {
+   lx_plat = &platform; lx_irq_polling(0);
++  nw_wifi_hold_while(is_holding);
+   struct nw_control_transport transport = { .send = send_message, .wake = wake };
+   struct nw_control_dispatch dispatch = { .opened = owner_opened, .closed = owner_closed, .request = request };
+   assert(nw_wifi_control_attach(&session) == NW_CONTROL_NOT_READY);
+@@ -103,6 +108,13 @@
+   struct nw_control_stats stats; nw_wifi_control_stats_get(&stats); assert(stats.tx_items == 1 && stats.send_retries == 1);
+   unsigned before = sent; blocked = false; nw_wifi_control_writable(session); drain(); assert(sent == before + 1);
+   wake_in_send = true; assert(!nw_wifi_control_receive(session, length, copy_message, bytes)); drain(); assert(sent == before + 2);
++  /* While the driver starts its firmware again a request waits, whatever pumps; afterwards it runs. */
++  before = dispatched; holding = true; assert(!nw_wifi_control_receive(session, length, copy_message, bytes));
++  for (unsigned i = 0; i < 5; i++) { nw_wifi_control_poll(); lx_pump(); lx_delay_ms(1); }
++  assert(dispatched == before && nw_wifi_control_pending());
++  hold_in_request = true; holding = false; assert(!nw_wifi_control_receive(session, length, copy_message, bytes));
++  nw_wifi_control_poll(); lx_pump(); assert(dispatched == before + 1 && holding); /* the firmware is lost during a request: the next one waits */
++  holding = false; drain(); assert(dispatched == before + 2 && !nw_wifi_control_pending());
+   nw_wifi_control_detach(session); drain(); assert(closed == 1);
+   uint64_t previous = session; assert(!nw_wifi_control_attach(&session) && session != previous);
+   assert(nw_wifi_control_receive(previous, length, copy_message, bytes) == NW_CONTROL_NOT_READY);
+--- a/tools/test-control-endpoint.py
++++ b/tools/test-control-endpoint.py
+@@ -13,7 +13,8 @@
+ sources = [root / path for path in ("tests/control_endpoint_test.c", "src/nw_control.c", "src/nw_control_wire.c", "shim/src/lx_rt.c")]
+ compiler = shutil.which("clang")
+ if not compiler: raise SystemExit("clang is required")
+-command = [compiler, "-std=gnu11", "-O1", "-g", "-pthread", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
++command = [compiler, "-std=gnu11", "-O1", "-g", "-pthread", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
++           "-include", "pthread.h", "-include", str(root / "tests/linux_host.h")]
+ for directory in ("shim/include", "include", "out/pinned"): command += ["-I", str(root / directory)]
+ subprocess.run([*command, *map(str, sources), "-o", str(out / "control-endpoint-test")], check=True)
+ result = subprocess.run([str(out / "control-endpoint-test")], text=True, capture_output=True, timeout=20)

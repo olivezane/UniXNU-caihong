@@ -1,0 +1,103 @@
+While ath12k starts its firmware again, requests, frames and the radio switch wait: a deauthentication in that window read a freed table (panic of 2026-12-27).
+--- a/src/nw_control.c
++++ b/src/nw_control.c
+@@ -62,6 +62,11 @@
+   push(&tx_head, &tx_tail, item); stats.tx_items++; stats.tx_bytes += item->capacity;
+   lx_shared_spin_unlock(&control_lock); wake_worker(); return NW_CONTROL_OK;
+ }
++/* While the driver starts its firmware again it has freed its tables and waits, and a wait runs the other work of this one thread.
++ * Requests and frames must not reach the driver then: they stay queued until `restarting` says no. */
++static bool (*restarting)(void);
++void nw_wifi_hold_while(bool (*check)(void)) { restarting = check; }
++bool nw_wifi_held(void) { return restarting && restarting(); }
+ static void flush_send(void) {
+   for (unsigned budget = 0; budget < 64; budget++) {
+     lx_shared_spin_lock(&control_lock);
+@@ -106,7 +111,8 @@
+   enqueue_send(reply);
+ }
+ static void control_run(struct work_struct *work) {
+-  (void)work; uint64_t start = lx_now_ns();
++  (void)work; if (bound && nw_wifi_held()) return;
++  uint64_t start = lx_now_ns();
+   for (unsigned budget = 0; budget < 16; budget++) {
+     lx_shared_spin_lock(&control_lock); struct control_item *item = pop(&rx_head, &rx_tail);
+     if (item) { stats.rx_items--; stats.rx_bytes -= item->capacity; }
+@@ -117,7 +123,7 @@
+       if (dispatch.closed) dispatch.closed(dispatch.context, item->session);
+       lx_free(item->owner);
+     } else { run_request(item); release_message(item); }
+-    if (lx_now_ns() - start >= 2000000ULL) break;
++    if (lx_now_ns() - start >= 2000000ULL || (bound && nw_wifi_held())) break;
+   }
+   flush_send(); nw_wifi_control_poll();
+ }
+@@ -187,7 +193,7 @@
+   lx_shared_spin_lock(&control_lock); int pending = rx_head != NULL || (tx_head && (tx_ready || !client || tx_head->session != client->session));
+   lx_shared_spin_unlock(&control_lock); return pending;
+ }
+-void nw_wifi_control_poll(void) { if (nw_wifi_control_pending()) queue_work(system_wq, &control_work); }
++void nw_wifi_control_poll(void) { if (nw_wifi_control_pending() && !(bound && nw_wifi_held())) queue_work(system_wq, &control_work); }
+ void nw_wifi_control_stats_get(struct nw_control_stats *out) {
+   lx_shared_spin_lock(&control_lock); *out = stats; out->active_session = client ? client->session : 0; lx_shared_spin_unlock(&control_lock);
+ }
+--- a/src/nw_mainline.c
++++ b/src/nw_mainline.c
+@@ -404,9 +404,11 @@
+   packet->length = length; packet->context = context; packet->reader = reader; packet->release = release;
+   return queue_packet(packet);
+ }
++bool nw_wifi_held(void);
+ static void transmit(void) {
+   u64 started = lx_now_ns();
+   for (unsigned budget = 0; budget < 64; budget++) {
++    if (!stopping && nw_wifi_held()) return;
+     lx_shared_spin_lock(&boundary_lock); struct tx_packet *item = tx_head;
+     bool allowed = !stopping && status.state == NW_STA_UP && item && item->epoch == epoch;
+     if (item) { tx_head = item->next; if (!tx_head) tx_tail = NULL; tx_count--; tx_bytes -= item->length; }
+@@ -443,6 +445,7 @@
+   }
+   lx_shared_spin_unlock(&boundary_lock);
+   if (timed_out && nw_events.connect_done) nw_events.connect_done(NW_RES_TIMEOUT);
++  if (nw_wifi_held()) return; /* the radio, a join and a scan wait for the driver as well */
+   bool power_pending, power_enabled; unsigned power_revision;
+   lx_shared_spin_lock(&boundary_lock); power_pending = radio.pending; power_enabled = radio.enabled; power_revision = radio.revision; lx_shared_spin_unlock(&boundary_lock);
+   if (power_pending) {
+@@ -526,7 +529,7 @@
+ void nw_mainline_poll(void) {
+   /* ndo_start_xmit is a nonblocking softirq entry in Linux. Let data move
+    * through firmware/control waits; it never acquires the wiphy mutex. */
+-  if (nw_mainline_pending() && !stopping) queue_work(system_bh_wq, &transmit_work);
++  if (nw_mainline_pending() && !stopping && !nw_wifi_held()) queue_work(system_bh_wq, &transmit_work);
+ }
+ void nw_mainline_shutdown(void) {
+   lx_shared_spin_lock(&boundary_lock); stopping = true; join_waiting = false; memzero_explicit(&ui, sizeof(ui)); clear_connection(NW_STA_OFF); epoch++;
+--- a/src/nw_wifi.c
++++ b/src/nw_wifi.c
+@@ -235,11 +235,26 @@
+   return nw_mainline_pending() || nw_wifi_control_pending() ? 0 : lx_next_wait_ms(maximum);
+ }
+ void nw_wifi_set_platform(const struct lx_platform *p) { lx_plat = p; }
++/* From the firmware's crash until mac80211 has set the radio up again (ath12k_mac_op_reconfig_complete). In between ath12k frees its
++ * peer tables, rings and WMI and waits for the firmware (ath12k_core_reconfigure_on_crash). */
++void nw_wifi_hold_while(bool (*check)(void));
++static bool driver_restarting(void) {
++  if (!g_hw) return false;
++  struct ath12k_hw *ah = g_hw->priv;
++  return test_bit(ATH12K_FLAG_RECOVERY, &ath12k_ah_to_ar(ah, 0)->ab->dev_flags) ||
++         ah->state == ATH12K_HW_STATE_RESTARTING || ah->state == ATH12K_HW_STATE_RESTARTED;
++}
++/* How often the firmware was started again after a crash; restarting: one is under way. */
++unsigned nw_wifi_restarts(bool *restarting) {
++  *restarting = driver_restarting();
++  return g_hw ? READ_ONCE(ath12k_ah_to_ar(g_hw->priv, 0)->ab->stats.fw_crash_counter) : 0;
++}
+ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {
+   lx_plat = p; nw_board = b; ath12k_debug_mask = 0; /* Keep info/warnings and counters; skip HTT/WMI debug formatting in normal traffic. */
+   nw_wifi_buffer_pool_configure(1024 * 1024);
+   lx_root_init(); lx_log_tap = log_tap; nw_qrtr_init();
+   int r = nw_mainline_init(); if (r) goto fail;
++  nw_wifi_hold_while(driver_restarting);
+   r = lx_init_cfg80211_init(); if (r) goto fail;
+   cfg_started = true;
+   r = lx_init_ieee80211_init(); if (r) goto fail;

@@ -120,5 +120,7 @@
 | 连过加密网络后能连开放网络 | `10-open-after-wpa.patch` | |
 | 企业网络登录 | `20-login.patch`、`PadWifiLogin.h` | WPA/WPA2 的 802.1X，由系统的 `eapolclient` 登录 |
 | 省电 | `30-power-save.patch` | `log-steps` 三轮全量采样均开启，断线计数 0。十分钟内断线三次就自己关掉。关：`opd2404-wifi-ps=0` 或 `hw.opd2404_wifi_ps=0` |
+| 固件重启时不再 panic | `40-restart.patch`、`build_pad_ath12k.py`（`without_table`） | 等固件期间不处理请求和发送；设备表为空时按“没有”回答。从内存启动试过一次：睡 36 分钟，固件丢了，恢复，没有重启 |
+| 自动连接 | `patches/wifi/WifiNet.patch`（事件 55）、`PadWifiRuntime.cpp` | 告诉 `airportd` 驱动可用，固件恢复后再告诉一次。从内存启动试过：开机和唤醒后都自动连上 |
 | 链路信息 | `PadWifiOffer.h` | `log-steps` 的 `hw.opd2404_wifi_status` 显示接入点提供 Wi-Fi 5、40 MHz，实用 40 MHz |
 | 驱动消息 | `hw.opd2404_wifi_log`、`wifi_record.sh` | 最近 512 条，换网络时也不丢 |

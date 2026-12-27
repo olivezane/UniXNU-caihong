@@ -30,6 +30,8 @@ extern "C" void opd2404_wifi_offer(char *, int);
 extern "C" void nw_wifi_power_save(int);
 extern "C" int nw_wifi_power_save_state(unsigned *, int *);
 extern "C" void opd2404_wifi_notify_link_lost(int) __attribute__((weak_import));
+extern "C" void opd2404_wifi_radio_restarted(void) __attribute__((weak_import));
+extern "C" unsigned nw_wifi_restarts(bool *restarting);
 extern "C" bool opd2404_wifi_retrain_pci(void) __attribute__((weak_import));
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
@@ -551,6 +553,9 @@ extern "C" void opd2404_wifi_start() {
     unsigned stallStage = 0;
     uint64_t stallDeadline = 0;
     int prevResult = 0;
+    bool restarting = false;
+    unsigned restartsSeen = nw_wifi_restarts(&restarting);
+    uint64_t restartReportAt = 0;
     int powerSave = 1;
     PE_parse_boot_argn("opd2404-wifi-ps", &powerSave, sizeof(powerSave));
     nw_wifi_power_save(powerSave != 0);
@@ -560,6 +565,18 @@ extern "C" void opd2404_wifi_start() {
         const int busy = nw_wifi_step();
         if (published) {
             const uint64_t nowSnap = pNow();
+            // After a firmware restart (a long sleep loses the firmware) the daemon joins again: half a second later, so that the
+            // loss of the old link has reached it.
+            const unsigned restarts = nw_wifi_restarts(&restarting);
+            if (restarting || restarts != restartsSeen) {
+                if (restarts != restartsSeen)
+                    native_wifi_logf(4, "wifi: firmware lost %u times, starting it again", restarts);
+                restartsSeen = restarts;
+                restartReportAt = nowSnap + 500;
+            } else if (restartReportAt && nowSnap >= restartReportAt) {
+                restartReportAt = 0;
+                if (opd2404_wifi_radio_restarted) opd2404_wifi_radio_restarted();
+            }
             if (nowSnap >= nextDpSnap) {
                 nextDpSnap = nowSnap + 500;
                 snapshotDpState();
