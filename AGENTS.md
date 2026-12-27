@@ -12,7 +12,7 @@ part is on the computer. Do not guess values.
 | Merging his updates | `CHANGES.md` |
 | Hardware or driver | [Porting steps](https://unixnu.com/porting/steps), [driver adaptation](https://unixnu.com/porting/drivers) and the page of the area |
 | Standby, charging, frequencies | [Power, thermal and sleep](https://unixnu.com/porting/power) |
-| Display and GPU | `docs/caihong-dpu.md`, `docs/gpu-acceptance-criteria.md` (measured on breezeczz's tablet) |
+| Display and GPU | `docs/caihong-dpu.md`, `docs/gpu-acceptance-criteria.md` (measured on breezeczz's tablet), [display](https://unixnu.com/porting/display), [GPU](https://unixnu.com/porting/gpu), [LLM-Docs](https://github.com/UniXNU/LLM-Docs) (measured on `sheng`) |
 | Faults inside macOS | `docs/debugging.md` |
 | Repository and record | [Device repository](https://unixnu.com/porting/device-repository), [porting records](https://unixnu.com/porting/records) |
 

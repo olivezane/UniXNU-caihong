@@ -54,7 +54,7 @@ GPU 写和 DPU 读同一块内存，两个方向都要保护。
 
 原厂校准来自平板自己的 vendor 分区，按平板数据处理，不进仓库。
 
-macOS 27.3 (26C62) 在 `IOMobileFramebufferLegacy` 的 `request + 0x268 + l*4` 给出变换：
+macOS 27.3 (26C62，本机的 26C91 接口表相同) 在 `IOMobileFramebufferLegacy` 的 `request + 0x268 + l*4` 给出变换：
 
 | 值 | 含义 | 处理 |
 | --- | --- | --- |

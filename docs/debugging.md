@@ -17,7 +17,7 @@ console.log(d.name.js + " status=" + cb.status);'
 确认当前装的是哪个 Metal 驱动：
 
 ```bash
-codesign -dvvv /System/Library/Extensions/NativeAdrenoMetal.bundle 2>&1 | grep -E 'CDHash|Identifier'
+codesign -dvvv /Library/GPUBundles/NativeAdrenoMetal.bundle 2>&1 | grep -E 'CDHash|Identifier'
 ```
 
 查看 GPU 频率、温度和错误计数（`TempDeciC` 的单位是 0.1°C）：

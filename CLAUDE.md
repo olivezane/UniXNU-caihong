@@ -126,7 +126,7 @@ The full commits are in `configs/companion-pins.toml`; `build_first_boot.sh` sto
   (`gen_pad_26c91_abi.py`), the trust lists (`build_base_addon.py`) and the fixed BuildID in `coreos/SystemVersion.plist`.
 - The kernel command line must stay below 1000 bytes and is nearly full: to add an argument, drop one. Leave out `-v` and `vc-text=1`; they slow the start to minutes.
 - The carrier is built with `--no-charger-adsp`; the default firmware build cannot boot from internal storage.
-- After `fastboot flash userdata userdata.img` (erases all data) grow the data volume as `unixnu`: `diskutil apfs resizeContainer <container of /System/Volumes/Data> 0`.
+- After `fastboot flash userdata userdata.img` (erases all data) the account is `unixnu` again. Log in on the tablet and grow the data volume: `diskutil apfs resizeContainer <container of /System/Volumes/Data> 0`.
 
 Needed settings, all in `build_first_boot.sh`:
 
@@ -142,8 +142,9 @@ Needed settings, all in `build_first_boot.sh`:
 
 ## Working on the tablet
 
-- `scripts/tablet_ssh.sh COMMAND` works when tablet and computer reach each other on the network. The account is `unixnu` with the default password of the UniXNU
-  documentation (`../UniXNU/docs/devices/index.md`).
+- `scripts/tablet_ssh.sh COMMAND` works when tablet and computer reach each other on the network. It logs in as `wuming` with the
+  project's own key; passwords are refused. In a new image the account is `unixnu` (`../UniXNU/docs/devices/index.md`), which SSH does not admit: `CHANGES.md`
+  names the three files that hold the account name.
 - Call `/usr/bin/log`, not `log`: zsh has a builtin of that name.
 - Test touch with fingers, not with mouse events: macOS enlarges controls only for touch.
 - To try a Metal driver without a restart: `HEAP_CHECK_DRIVER` in `scripts/tablet_heap_check.sh`; the other driver tests take the bundle as argument.
@@ -157,3 +158,4 @@ Needed settings, all in `build_first_boot.sh`:
 - In macOS: `hw.opd2404_last_reset`, `/private/var/log/unixnu-last-reset.log`, and `scripts/tablet_logs.sh` for the hardware logs.
 
 Official documentation: [porting steps](https://unixnu.com/porting/steps), [driver adaptation](https://unixnu.com/porting/drivers). The same pages are in `../UniXNU/docs/porting`.
+Before GPU or display work also look in [UniXNU/LLM-Docs](https://github.com/UniXNU/LLM-Docs) for known limits and rejected ways; its measurements are from `sheng` (Adreno 740).

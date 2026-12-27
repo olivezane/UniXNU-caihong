@@ -136,7 +136,7 @@
 
 - 键盘的蓝牙连接见第 4 个问题；Wi-Fi 不自动连接见第 3 个问题（12-26 22:45 那次晚连也是它）。
 - `locationd` 有时在开机头几秒崩溃一次（`EXC_ARM_PAC_FAIL`，`_dispatch_lane_serial_drain`），系统会马上重开它。12-25 22:04、12-26 22:49、12-26 23:55 各一次，镜像不同，和时钟的改动无关。原因没查。 12-23 到 12-27 一共 13 份报告，类型不全一样（`EXC_BREAKPOINT` 和 `EXC_BAD_ACCESS` 都有）；12-27 15:17 这次是 libdispatch 的“Unexpected error from kevent”。`mds_stores` 同期有 4 份，都是 `EXC_BREAKPOINT`，最近一次是在 `dispatch_sync` 里等自己的队列。都会自己重开。
-- 已安装版亮屏后触摸约 4 秒才有反应，重装固件占 3.1 秒。DMA 版启动时主固件加载 172 ms。机主实测两次唤醒都很快能滑动。`log-steps` 第 5 分钟累计 7890 次传输，失败 0 次，`resumes=2 resume_errors=0 reloads_spared=2`。最近一次固件加载 173 ms，未测从按键到能滑动的总耗时。
+- 亮屏后触摸要等固件重装：旧的引脚方式约 4 秒，其中重装固件 3.1 秒；现在装的是 DMA 版，启动时主固件加载 172 ms。机主用 `log-steps` 实测两次唤醒都很快能滑动。`log-steps` 第 5 分钟累计 7890 次传输，失败 0 次，`resumes=2 resume_errors=0 reloads_spared=2`。最近一次固件加载 173 ms，未测从按键到能滑动的总耗时。
 - 连续快速跳转 4K 视频时，Firefox 最多占 5.9 GB，停下后会放掉。推断是它自己还拿着画面。
 - 插着充电器时手动选“睡眠”是否安全没有查清：充电驱动在睡眠时不运行。
 - 在苹果菜单里选重启、或在 fastboot 里执行 `fastboot reboot`，都会进 recovery：启动分区里是原厂的，macOS 每次都要 `fastboot boot` `boot.img`。要进 fastboot 用 Fastboot 应用；不要在 recovery 里清除数据。
@@ -144,7 +144,7 @@
 
 ## 等着上机试的
 
-排查重启继续用 `out/candidates/20261226-log-steps/ram-boot.img`，与电池读数改动分开。
+下面这些都在现在装的镜像里，不用另找镜像。
 
 步骤：内存启动 → 摸屏幕、锁屏再亮屏两次、前后各拍一张、放一段视频、合套几分钟再打开 → 从首轮采样起至少再等 10 分钟（从内存启动算，预留 13 分钟） → 同意用 SSH 后运行 `scripts/tablet_logs.sh`，它会指出哪项没有生效。
 
@@ -166,8 +166,7 @@
 - 视频：九段解码全对，`late=0`。另外在解码中途用 `kill -9` 结束 5 个程序，之后照常解码；每个被结束的程序会记一次 `err_stage=82`（程序没了，要不到新的画面缓冲区），不是故障。两个程序共用一个连接的情形没有在平板上造出来。
 
 其他还没试过的：
-- 隔行 H.264 改走软件解码：从内存启动试过，有效，还没刷写。镜像 `out/candidates/20261226-interlaced/`（`ram-boot.img` `bda78e95…`，`userdata-boot.img` `ee646fbd…`），内容是现在装的加这一处。
-- 视频中途换分辨率：修正版从内存启动过两次。22:34 那次进桌面后自己重启（见“平板突然重启”），22:38 那次九段解码全对，`iris33-vtpv` 的 `err=0`。22:44 机主同意后刷入。镜像 `out/candidates/20261226-size-change-2/`（`ram-boot.img` `5667eb1d…`，`userdata-boot.img` `b1536111…`），内容是上一条加这一处。核对用 `sandbox_decode_check` 解 `out/test-media/` 里的片段：`vp9-switch.mp4` `8c6fbfe2b0ad4fb7`，`av1-switch.mp4` `833a212454cfe939`，和 FFmpeg 相同。
+- 隔行 H.264 和视频中途换分辨率都已装、已核对（见 `CHANGES.md`）。以后再核对换分辨率，用 `sandbox_decode_check` 解 `out/test-media/` 里的片段：`vp9-switch.mp4` `8c6fbfe2b0ad4fb7`，`av1-switch.mp4` `833a212454cfe939`，和 FFmpeg 相同。
 - 三处小修（已装）还剩下没看过的。和突然重启的调查分开看，不要混在一次启动里下结论。
   - 登录：平板账户已从 `unixnu` 改名为 `wuming`，已能登录。账户再改名时要同时改 `CHANGES.md` 里列的三个文件。
   - 视频：通过。`scripts/tablet_movie_jump.sh` 放 1 秒 4K HEVC（30 帧全部超过 2 MiB），`bad 0`，`err=0`、`large=0`。没有逐像素比对，也没有用旧镜像放同一段来对照。
@@ -326,7 +325,7 @@
       - 模拟的固件只会晚答或不答，证明不了真固件出错后会怎么做。如果它在会话出错后总是不答应关闭，一段坏视频就会让所有视频中断一次。
       - 没有做：编码会话出错时马上把还没编完的画面退回给程序（对方做了）；`VtHost.cpp` 的先后顺序没有测试，只读过代码。
     - `#217`：有些尺寸（例如 854x480）的画面缓冲区不合解码器的布局，每帧要用处理器抄一遍。12-27 在平板上量过：本机 8 位视频也有这个毛病，10 位没有（对方的 10 位也有，它要的行对齐是 64，我们是 256）。已改，12-27 从内存启动核对：十段影片的缓冲区全部合适，15:17 刷入，见 `CHANGES.md`。
-      - 上机时用 `scripts/tablet/pixel_fit_check.m` 解一段 854x480 的 H.264，现在显示 `COPIED`，应变成 `direct`；再跑一遍 `scripts/tablet_sandbox_decode.sh`。
+      - 再核对时用 `scripts/tablet/pixel_fit_check.m` 解一段 854x480 的 H.264，应显示 `direct`（改之前是 `COPIED`）。
       - 用它模拟程序的要求时不要加 `OpenGLCompatibility`：8 位格式会合并失败（-6660），看起来像“不合适”。
     - `#223`（受保护的视频让 `WindowServer` 停住，因为内置屏说自己支持硬件保护）：本机没有这个毛病，不用改。`scripts/build_pad_display.py` 早就给内置屏加了 `protectionBits()`，回答 0（breezeczz 的 `d573282`），外接屏也一样；以前写“没有回答”是只看了 `PadLegacyDisplay.cpp`。12-27 在平板上问到的也是 0。带保护选项的画面缓冲区在本机同样不能映射、建不了贴图，所以这个 0 不能去掉。
       - 同一天 14:50 TV.app 开着，建了 FairPlay 会话，14:51:00 出了第一帧，中断的帧 0 个，`WindowServer` 没有重启。那段内容是不是真的加密、放着时锁屏，都没有核对。

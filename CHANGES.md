@@ -104,7 +104,7 @@
 | 键盘触点按原厂时序供电 | `PadPogoPower.h`、`PadPogoUart.inc`、`tests/pad_pogo_power.cpp` | 供电至少 2 秒，之后 0.5 秒没有数据就断电，数据线低满 0.6 秒再供电（原厂 `oplus_bsp_pogo_keyboard.ko` 的 `keyboard_core_heartbeat_hrtimer`、`keyboard_core_poweroff_hrtimer`）。以前 3 秒后只断 0.13 秒，键盘自己重启，蓝牙每约 8 秒断一次。没有开关。上机试过一轮：装上取下 3 次，蓝牙没有断 |
 | 随机地址以芯片的回答为准 | `PadBluetoothHciShim.inc`、`tests/pad_bluetooth_shim.cpp` | 芯片拒绝 `0x2005` 后不再放过用随机地址的扫描，否则唤醒时 `bluetoothd` 可能退出（718）。没有开关。睡 23 秒后唤醒没有退出，但没有遇到被拒绝的情况 |
 | 按住电源键时不报音量键 | `PadPowerButton.cpp` | 否则强制重启时音量会跑到 100 |
-| 触摸走 SPI + DMA | `PadTouchGpi.h`、`PadTouchGpiWire.inc` | 补齐原厂 `live.dts` 的 `qupv3_1_geni_se@ac0000` 数据流 `0xa3` 后，`touch-streams` 记录了 425 次传输，失败 0 次，探测固件 187 ms、主固件 172 ms。进桌面后仍重启，原因待查。`log-steps` 两次唤醒都成功，累计 7890 次传输，失败 0 次，跳过两次多余加载。引擎设置按原厂 `spi-msm-geni.ko` 的仅 DMA 路径。出错就退回原来的引脚方式。关：`opd2404-touch-gpi=0` |
+| 触摸走 SPI + DMA | `PadTouchGpi.h`、`PadTouchGpiWire.inc` | 补齐原厂 `live.dts` 的 `qupv3_1_geni_se@ac0000` 数据流 `0xa3` 后，`touch-streams` 记录了 425 次传输，失败 0 次，探测固件 187 ms、主固件 172 ms。那次进桌面后又重启，时刻和电源芯片看门狗没人喂的故障相同（推断同因，已修，见 `HANDOFF.md`）。`log-steps` 两次唤醒都成功，累计 7890 次传输，失败 0 次，跳过两次多余加载。引擎设置按原厂 `spi-msm-geni.ko` 的仅 DMA 路径。出错就退回原来的引脚方式。关：`opd2404-touch-gpi=0` |
 | 触摸启动逐步写盘 | `PadUfsBootTrace.inc` 的 `opd2404_touch_step` | 12-26 有效：指出停在第 31 步。只在第一次设置时写，约 15 次 |
 | 背光改共用时钟时拿锁 | `PadBacklight.cpp`、`PadTouchTransport.cpp` | 已随触摸驱动上机，没单测并发。否则可能抹掉别的驱动刚打开的时钟 |
 | 熄屏时不多装一次触摸固件 | `PadTouchTransport.cpp` | 两次亮屏后很快能滑动，未读到 `reloads_spared` 数值 |
