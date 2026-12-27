@@ -207,10 +207,13 @@
 
 ### 视频
 
-- **没有解决：PiliPlus 放 H.264 时系统的解码服务崩溃。** 12-26 10:56 到 11:02 有 14 次，12-27 14:34 到 14:35 有 9 次，大多每 11 秒一次，两天的位置相同：`VTDecoderXPCService` 在 `VTRemoteDecompressionServerEmitDecodedFrameXPC + 240` 读空指针（`0x18`）。
-  - 最后一次的日志在崩溃前 3 毫秒写着 `VTParavirtualizationReplyClerkWaitForReply: timeout`，消息是 `dfrm`：内核没有回复一帧，等到超时。推断是超时后这一帧又被交了出来，服务已经把它忘了。
-  - 还不知道内核为什么不回复。14:37 重启以后没有再出现，也没有重现过。报告在平板的 `~/Library/Logs/DiagnosticReports/`，摘要在 `out/logs/20261227-protection/decoder-crash.txt`。
-
+- **原因已找到，还没有修：PiliPlus 这类用 FFmpeg 的播放器放 H.264 时画面停住，系统的解码服务崩溃。** 12-26 有 14 次，12-27 14:34 到 14:35 有 9 次，全是 PiliPlus，`VTDecoderXPCService` 在 `VTRemoteDecompressionServerEmitDecodedFrameXPC + 240` 读空指针。12-27 用 `scripts/tablet/step_decode_check.m` 在平板上重现了前三步。都在 `VtHost.cpp`，breezeczz、sheng 和 OPD2515 的代码也这样写：
+  1. 这类播放器同步解一帧，就等一次“全部完成”（`dfin`）。`answerFinish` 把它当成放完了，`workerMain` 马上关掉硬件会话；下一帧重开会话，再把关键帧以后的旧帧重放一遍（日志 `again at N (N-1 replayed)`）。
+  2. 旧帧最多存 16 帧（`MaxReplay`）。第 18 帧接不上，被丢掉；它的 `dfin` 到得正好，工作线程在关会话，不再看它，没人回复，对方等 1.1 秒。后一半是读代码的推断，时间对得上。实测 60 帧只出 17 帧，丢 43 帧；同一段不等“全部完成”，60 帧全对。
+  3. 播放器于是重开会话，从非关键帧开始。解码器对它不出画面，同步的 `dfrm` 要等画面才回复，所以一直不回复。实测从第 5 帧开始：`dfrm` 等 10.0 秒，`dfin` 又等 1.1 秒。
+  4. 等到 10 秒，对方忘了这一帧；随后的 `dfin` 让内核把它交出来，服务就崩溃，播放器再重开，每 11 秒一轮。
+  - 修法（没有写）：`dfin` 以后空闲 1 秒、而且还能接着放时才关会话；关的过程中到的 `dfin` 也要回复；新会话在第一个关键帧以前的帧马上当作丢掉交回，另设一个时限，免得没有 IDR 的片段一直等。改后要核对锁屏动态壁纸的内存，当初马上关会话就是为了它。
+  - 记录在 `out/logs/20261227-dfrm/`，崩溃报告摘要在 `out/logs/20261227-protection/decoder-crash.txt`。
 - 沙盒里的程序不能直接打开内核的解码器，要由系统服务代办，而且要点名才会用。`drivers/PadVideoService` 做的就是点名。四种编码各 120 帧都走硬件，校验和与普通程序相同。
 - 系统只收 `/Library/Video/Plug-Ins` 里苹果签名的插件，而且不报错，所以插件要出现在 `/System/Library/Video/Plug-Ins`。
 - 重播时内存一直涨：归还画面的消息里键名写错（`,uu+`，应为 `,ui+`），系统忽略了它。4K 循环播放从 3 GB 以上降到 299 MB。breezeczz 和 sheng 的代码里也有这个错。
