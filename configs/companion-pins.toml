@@ -1,0 +1,35 @@
+# Source checkouts beside this repository that feeds.toml and unixnu.lock do not cover, in the format of UniXNU-sheng's
+# configs/companion-pins.toml. "path" is where the build expects the checkout. scripts/check_source_pins.py compares them before every build.
+# Pinned where they are used: LLVM (toolchain/build.py), Mesa (scripts/build_pad_native_metal_r3.py), ShengNovatekTouch
+# (scripts/prepare_pad_touch_inputs.py) and IONetworkingFamily (scripts/build_pad_display.py).
+
+[companion.unixnu]
+repository = "UniXNU/UniXNU"
+commit = "429d337ca53c8f88759710c4daf35bd6ff502f5f"
+path = "sources/UniXNU"
+
+[companion.unixnu-sheng]
+repository = "UniXNU/UniXNU-sheng"
+commit = "cf36bb5d5086fda3b2e82a2c1682475118b3e7b0"
+path = "sources/UniXNU-sheng"
+
+# The same commit as REVISION in scripts/prepare_pad_firmware.py.
+[companion.uefi]
+repository = "Project-Silicium/Mu-Silicium"
+commit = "fb4efb37b4ac289ce83ad94c7acb73defb87955c"
+path = "sources/uefi-caihong"
+
+[companion.adreno740]
+repository = "UniXNU/Adreno740"
+commit = "0bd6c5e4528833401bd635224862c3f111587866"
+path = ".cache/pad-metal-linux/adreno740-0bd6c5e"
+
+[companion.nativemetal]
+repository = "breezeczz/NativeMetal"
+commit = "1328ceaf2095e8eb6b78bd2a3021e637f9a56e92"
+path = ".cache/pad-metal-linux/native-metal"
+
+[companion.armsmmu4k]
+repository = "UniXNU/ArmSmmu4K"
+commit = "c5781541b8c139d40e6af65f3062212fe1c0088a"
+path = ".cache/pad-metal-linux/opd2404-smmu4k-pr6"

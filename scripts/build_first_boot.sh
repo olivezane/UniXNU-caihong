@@ -9,6 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source private/env.sh
 export PATH="$UNIXNU_TOOLCHAIN/bin:$PATH"
+python3 scripts/check_source_pins.py
 # The colour calibration of the panel from this tablet's vendor partition (/etc/display). prepare_pad_dpu.py expects this file name, and
 # PadDpuColor.inc does not compile without it.
 cp ../inputs/firmware/display/qdcm_calib_data_Dual_dsi_csot_nt36532_video_mode_panel_with_DSC.json out/android-qdcm-nt36532.json

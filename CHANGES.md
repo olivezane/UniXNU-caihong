@@ -11,6 +11,8 @@
 | 不改分区表 | `build_pad_source_storage.py`、`PadProbeResetDxe.c`、`build_userdata_image.py` | 启动区、系统、数据都放在原有的 `userdata` 里，固件把它（第 14 项）当启动卷 |
 | 从内存试用 | `build_ram_boot.py`、`PAD_RAM_PAYLOAD`、`PadInitrdDxe.c` | `ram-boot.img` 自带内核和附加包，不写平板；启动头用版本 3 |
 | 一次编译全部 | `build_first_boot.sh`、`check_first_boot.py`、`build_base_addon.py` | 含 `--system`（换 macOS 版本）；信任清单按 `board.toml` 的版本生成 |
+| 源码版本固定并核对 | `configs/companion-pins.toml`、`check_source_pins.py`、`build_first_boot.sh` | 只影响编译，不影响镜像。检出的版本不对就停止编译。关：删掉 `build_first_boot.sh` 里那一行 |
+| 打包检查 | `.github/workflows/package.yml` | 只在电脑上和 GitHub 上用。运行 `scripts/package.sh --check --no-deps`，不编译、不产出镜像；原来是没填的官方模板 |
 | 卡住时报告 | `PadStuck.h`、`PadStuckReport.inc` | 只在内存启动用的固件里。30 秒起在屏幕上写出停在哪个模块，120 秒后重启回 fastboot |
 | 连续启动测试 | `--boot-loop`、`tablet_boot_loop.py` | 反复启动固件，不进 macOS。`--loop-short` 只启动到 `ScmDxeCompat`，`--fast-tick` 加快时钟中断 |
 | 没人处理的中断先关掉 | `opd2404-gic-unhandled-interrupt.patch`（`ArmGicV3Dxe.c`） | 对照测试各启动一次：没有它卡住，有它走完；还没做连续启动。原厂 `IPCCDxe`（`+0x3b40`）收到中断先关掉再处理；它的处理函数登记在 XBL 里，在我们的固件中不会运行，中断会一直重来。关：`--keep-unhandled-irq`，只用于测试 |

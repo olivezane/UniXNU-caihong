@@ -1,19 +1,14 @@
 name: package
 
-# The example's copy of the packaging action (docs/porting/packaging.md). Replace the
-# firmware repository below with this board's; the device name appears in the artifact
-# paths. The platform seed comes from the repository secret UNIXNU_UNIQUE_CHIP_ID and is
-# baked into the images, so the run's artifacts belong to one device alone: download
-# them, then delete the run. Run it in a fork of the device repository.
+# Runs the packaging script up to its patch list: the board configuration, the pinned sources and every patch file have to resolve from a
+# clean checkout. It does not compile, does not test that the patches apply, and makes no image. An image needs files of this tablet's
+# firmware and its identity, which are not in the repository, and the artifacts of a public repository can be downloaded by others.
+# Images are built on the owner's computer with scripts/build_first_boot.sh.
 
 on:
   workflow_dispatch:
-    inputs:
-      os:
-        description: "OS profile of the images"
-        type: choice
-        options: ["17", "26", "27"]
-        default: "17"
+  push:
+    paths: ["board.toml", "feeds.toml", "unixnu.lock", "configs/**", "dts/**", "patches/xnu/**", "scripts/package.sh", ".github/workflows/package.yml"]
 
 permissions:
   contents: read
@@ -23,59 +18,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  package:
-    runs-on: macos-26
-    timeout-minutes: 180
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          path: device
-          submodules: recursive
+          python-version: '3.12'
+      - name: pinned UniXNU revision
+        id: pin
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib
+          pin = tomllib.load(open("configs/companion-pins.toml", "rb"))["companion"]["unixnu"]
+          print("repository=" + pin["repository"], "commit=" + pin["commit"], "path=" + pin["path"], sep="\n")
+          PY
       - uses: actions/checkout@v4
         with:
-          repository: UniXNU/UniXNU
-          path: UniXNU
-          submodules: recursive
-      - uses: actions/checkout@v4
-        with:
-          repository: REPLACE/uefi-example   # this board's firmware checkout
-          path: uefi-example
-          submodules: recursive   # the firmware volume builds from the checkout's submodules
-      - name: tools
-        run: |
-          brew install dtc llvm lld cmake mtools blacktop/tap/ipsw
-          # Fail fast, naming the tool, before forty minutes of build.
-          ok=1
-          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy ipsw; do
-            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
-          done
-          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/opt/homebrew/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
-          done
-          [ "$ok" = 1 ]
-      - name: platform seed
-        env:
-          seed: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-        run: |
-          if ! [[ "$seed" =~ ^[0-9a-fA-F]{8}$ ]]; then
-            echo 'Set the repository secret UNIXNU_UNIQUE_CHIP_ID: the platform seed of the device, 8 hex digits.' >&2
-            exit 1
-          fi
-      - name: package
-        working-directory: device
-        env:
-          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: scripts/package.sh --os "${{ inputs.os }}" --uefi ../uefi-example
-      - name: images
-        uses: actions/upload-artifact@v4
-        with:
-          name: images-${{ inputs.os }}
-          retention-days: 1
-          if-no-files-found: error
-          path: |
-            UniXNU/out/example/*/*/boot/boot.img
-            UniXNU/out/example/*/*/payload/payload.img
-            UniXNU/out/example/*/*/kernel/kernel.macho
-            UniXNU/out/example/*/*/package.manifest.json
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.commit }}
+          path: ${{ steps.pin.outputs.path }}
+      - name: check
+        run: scripts/package.sh --check --no-deps

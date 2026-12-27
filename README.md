@@ -22,12 +22,12 @@
 
 没试过或没开：外接显示器、蓝牙耳机、手写笔（充电已关）、最深一级待机（已关）、低电量关机、长时间待机。
 
-**已知问题：** 从内存启动（`ram-boot.img`）偶尔会卡在固件文字，原因还在查，见 [HANDOFF.md](HANDOFF.md)。
+**已知问题：** 从内存启动（`ram-boot.img`）偶尔会卡在固件文字（测试中约 36 次一次）。可能的原因已找到，固件里也加了修复，但还没用连续多次启动证明，见 [HANDOFF.md](HANDOFF.md)。
 
 ## 编译
 
 需要 Linux、[toolchain/](toolchain/) 里的 arm64e 编译器、`sources/` 下的官方源码、macOS 26C91 的 IPSW，以及从**自己这台平板**的固件包里取出的文件
-（清单和哈希见 [proprietary-files.txt](proprietary-files.txt)）。这些都不在仓库里。源码版本见 [CLAUDE.md](CLAUDE.md) 的 Build。
+（清单和哈希见 [proprietary-files.txt](proprietary-files.txt)）。这些都不在仓库里。源码版本固定在 [configs/companion-pins.toml](configs/companion-pins.toml)（编译前会核对）、[feeds.toml](feeds.toml) 和 [unixnu.lock](unixnu.lock)。
 
 ```bash
 source private/env.sh
@@ -41,7 +41,8 @@ bash scripts/build_first_boot.sh            # 全部重新编译；--kernel 不�
 | `carrier/boot.img` | 启动已装好的系统 |
 | `userdata.img` | 全新安装，**清空 `userdata`** |
 
-`.github/workflows/package.yml` 是官方模板，没有为这台平板配置，不能用。
+`scripts/package.sh --check --no-deps` 是官方打包脚本的检查模式：确认配置、源码版本和补丁清单能解析，不编译，GitHub 上的 `package` 也只做这一步。
+镜像只能在自己的电脑上编译，因为里面有这台平板的固件文件，不能公开。
 
 ## 使用
 
