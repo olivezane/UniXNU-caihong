@@ -207,6 +207,10 @@
 
 ### 视频
 
+- **没有解决：PiliPlus 放 H.264 时系统的解码服务崩溃。** 12-26 10:56 到 11:02 有 14 次，12-27 14:34 到 14:35 有 9 次，大多每 11 秒一次，两天的位置相同：`VTDecoderXPCService` 在 `VTRemoteDecompressionServerEmitDecodedFrameXPC + 240` 读空指针（`0x18`）。
+  - 最后一次的日志在崩溃前 3 毫秒写着 `VTParavirtualizationReplyClerkWaitForReply: timeout`，消息是 `dfrm`：内核没有回复一帧，等到超时。推断是超时后这一帧又被交了出来，服务已经把它忘了。
+  - 还不知道内核为什么不回复。14:37 重启以后没有再出现，也没有重现过。报告在平板的 `~/Library/Logs/DiagnosticReports/`，摘要在 `out/logs/20261227-protection/decoder-crash.txt`。
+
 - 沙盒里的程序不能直接打开内核的解码器，要由系统服务代办，而且要点名才会用。`drivers/PadVideoService` 做的就是点名。四种编码各 120 帧都走硬件，校验和与普通程序相同。
 - 系统只收 `/Library/Video/Plug-Ins` 里苹果签名的插件，而且不报错，所以插件要出现在 `/System/Library/Video/Plug-Ins`。
 - 重播时内存一直涨：归还画面的消息里键名写错（`,uu+`，应为 `,ui+`），系统忽略了它。4K 循环播放从 3 GB 以上降到 299 MB。breezeczz 和 sheng 的代码里也有这个错。
@@ -314,7 +318,8 @@
     - `#217`：有些尺寸（例如 854x480）的画面缓冲区不合解码器的布局，每帧要用处理器抄一遍。12-27 在平板上量过：本机 8 位视频也有这个毛病，10 位没有（对方的 10 位也有，它要的行对齐是 64，我们是 256）。改动已写好并编译，还没上机，见 `CHANGES.md`；镜像在 `out/candidates/20261227-1448-surface-size/`。
       - 上机时用 `scripts/tablet/pixel_fit_check.m` 解一段 854x480 的 H.264，现在显示 `COPIED`，应变成 `direct`；再跑一遍 `scripts/tablet_sandbox_decode.sh`。
       - 用它模拟程序的要求时不要加 `OpenGLCompatibility`：8 位格式会合并失败（-6660），看起来像“不合适”。
-    - `#223`：受保护的视频（TV.app）让 `WindowServer` 停住，因为内置屏说自己支持硬件保护。本机 `PadLegacyDisplay.cpp` 也没有回答这一项，没有试过 TV.app。
+    - `#223`（受保护的视频让 `WindowServer` 停住，因为内置屏说自己支持硬件保护）：本机没有这个毛病，不用改。`scripts/build_pad_display.py` 早就给内置屏加了 `protectionBits()`，回答 0（breezeczz 的 `d573282`），外接屏也一样；以前写“没有回答”是只看了 `PadLegacyDisplay.cpp`。12-27 在平板上问到的也是 0。带保护选项的画面缓冲区在本机同样不能映射、建不了贴图，所以这个 0 不能去掉。
+      - 同一天 14:50 TV.app 开着，建了 FairPlay 会话，14:51:00 出了第一帧，中断的帧 0 个，`WindowServer` 没有重启。那段内容是不是真的加密、放着时锁屏，都没有核对。
     - 已经没有问题或用不上：`#213` 两个程序的视频消息串画面（`caihong-message-race.patch` 早已修好），`#229` 文件表（本机 227423，比它的 131072 大），`#222` 充满时的剩余时间（只差显示值）。
   - 屏幕（`#176`）：用显示硬件遮圆角，不用软件盖窗口。电池（`#130`）：息屏且没接电时少问电量，它默认关。
   - 用不上：签名页补丁 `0044`（我们没有启用那两种改写），静止画面降刷新（要屏幕自己存图，本机屏是视频模式）；Wi-Fi 的 `#185`、`#200`（它自己写的驱动，我们用 Linux 的 ath12k，收到丢失信标会去问接入点，所以也解释不了 22:45 那次晚连）；录音开头混入旧声音 `#197`（我们每次开始都清空缓冲区）；忙线程换到大核 `0060`（本机默认级别的忙程序已经在快核上：同一段计算 0.8 秒，后台级别 3.5 秒）；16 KiB 对齐 `0021`（本机内核就是 16 KiB 页）；根目录显示数据卷空间和卷组 `0030`（本机 `df`、`diskutil` 已经对）；闪存加速写入 `0079`（已有）；视频属性名越界（`caihong-codec-fixes.patch` 已有检查）；`ca-free-wakeup` 的毛病 `#127`（我们没有启用）。
