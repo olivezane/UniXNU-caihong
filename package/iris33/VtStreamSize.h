@@ -17,4 +17,10 @@ inline bool takeStreamSize(uint32_t visibleWidth, uint32_t visibleHeight, bool c
     return true;
 }
 
+// The bytes of a decoder's linear picture of `rows` padded rows (IrisBuffers.c, iris_yuv_buffer_size_nv12 and _p010).
+inline uint64_t pictureBytes(uint32_t width, uint32_t rows, bool tenBit) {
+    const uint64_t stride = tenBit ? (uint64_t(width) * 2 + 255) & ~255ull : (uint64_t(width) + 127) & ~127ull;
+    return (stride * rows + stride * (rows / 2) + 4095) & ~4095ull;
+}
+
 }  // namespace vtwire

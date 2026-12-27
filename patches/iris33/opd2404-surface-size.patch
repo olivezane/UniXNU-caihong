@@ -1,0 +1,19 @@
+diff -ruN a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+--- a/kernel/VtHost.cpp	2026-12-27 14:45:35.488544464 +0800
++++ b/kernel/VtHost.cpp	2026-12-27 14:45:35.508412431 +0800
+@@ -3081,9 +3081,14 @@
+                          p->string("PlaneAlignment"), p->string("IOSurfaceProperties"), p->string("ExtendedPixelsBottom")};
+     // Planes aligned to the host's pages for P3: CoreVideo puts the luma 512 bytes into the surface at 256, and the device takes
+     // only page-aligned guest memory (udmabuf); at 4096 the luma starts at 4096 and the chroma right after its padded rows.
++    // As much memory as the device's buffer has, after the page the first plane starts at: CoreVideo ends it soon after the last row, 256
++    // bytes short at 854x480. Such a surface does not fit, and every picture was copied (scripts/tablet/pixel_fit_check.m: 414 of 1826
++    // 8-bit sizes). After GuangYiDing/OPPO-Pad-Mini-macOS-Release #217.
++    const int allocKey = p->string("IOSurfaceAllocSize");
++    const int allocSize = p->integer(int64_t(pictureBytes(s->width, s->height + s->extendBottom, s->tenBit) + 4096));
+     const int values[7] = {p->integer(s->width), p->integer(s->height), p->array(&format, 1), p->integer(s->tenBit ? 256 : 128),
+                            p->integer(directLayout() ? 4096 : 256),
+-                           p->dict(nullptr, nullptr, 0), p->integer(s->extendBottom)};
++                           p->dict(&allocKey, &allocSize, directLayout() ? 1 : 0), p->integer(s->extendBottom)};
+     const int attributes = p->dict(keys, values, s->extendBottom ? 7 : 6);
+     Writer w(buffer, sizeof buffer);
+     w.header(cc("Dpba"), 0, s->uuid, 0);
