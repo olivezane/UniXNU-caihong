@@ -290,6 +290,16 @@ peerDidRequestPairing:(CBPeer *)peer
 
 - (void)centralManagerDidUpdateState:(CBCentralManager *)central {
     self.state = central.state;
+    if (self.state != CBManagerStatePoweredOn) {
+        // Sleep reports the radio as off and ends this connection without didDisconnectPeripheral, while the
+        // link itself can stay up. Forget it here, so that coverd_bt_query() attaches again after the wake.
+        self.connected = NO;
+        self.hidSubscribedCount = 0;
+        [self.reportIds removeAllObjects];
+        self.activePeripheral = nil;
+        self.isScanning = NO;
+        self.lastConnectAttempt = 0.0;
+    }
     if (self.verbose) {
         printf("BLE CBCentralManager state=%ld (%s)\n", (long)self.state,
                self.state == CBManagerStatePoweredOn ? "PoweredOn" :
