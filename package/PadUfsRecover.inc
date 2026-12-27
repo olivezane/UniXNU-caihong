@@ -199,7 +199,8 @@ bool PadUfsResetPort::unitReady ()
     const uint8_t cdb[6] = {};
     uint32_t scsi = 0;
     if (hostScsiDir (slot, 0, cdb, 6, 0, 0, 200000U, &scsi) == kIOReturnSuccess) return true;
-    if (!PadUfsRetry::attention (scsi)) IOSleep (10);
+    if (PadUfsRetry::attention (scsi)) __atomic_fetch_add (&opd2404_ufs_unit_attentions, 1, __ATOMIC_RELAXED);
+    else IOSleep (10);
   }
   return false;
 }
@@ -354,11 +355,11 @@ extern "C" unsigned opd2404_ufs_reset_report (char *out, size_t size)
   const PadUfsRecoverState &r = gPadRecover;
   const PadUfsReset::Snapshot &s = gPadReset.snap;
   const int n = snprintf (out, size,
-                          "OPD2404 UFS reset: on=%u ready=%u good=%u failed=%u refused=%u resent=%u/%u unsaved=%u\n"
+                          "OPD2404 UFS reset: on=%u ready=%u good=%u failed=%u refused=%u resent=%u/%u unsaved=%u cache_lost=%u\n"
                           "  last: %s at \"%s\" code=%x tries=%u device=%u unsaved=%u lost=%08x %u ms is=%08x hcs=%08x uic=%x/%x/%x/%x/%x\n"
                           "  link: complete=%u missing=%u G%u/%u L%u/%u rate=%u power=%x mhz=%u cfg=%08x/%08x/%08x/%08x ahit=%08x hce=%x ver=%08x pin=%x\n"
                           "  attributes: d002=%x 9007=%x a00b=%x 9004=%x (%x) 15a8=%x 15a7=%x device %x/%x (%x) phy_other=%u first=%08x",
-                          r.off ? 0U : 1U, padUfsRecoverReady () ? 1U : 0U, r.good, r.failed, r.refused, r.resentSync, r.resentAsync, gPadUnsaved.any () ? 1U : 0U,
+                          r.off ? 0U : 1U, padUfsRecoverReady () ? 1U : 0U, r.good, r.failed, r.refused, r.resentSync, r.resentAsync, gPadUnsaved.any () ? 1U : 0U, gPadUnsaved.lost ? 1U : 0U,
                           kPadResetReasons[r.lastReason], PadUfsReset::kStepNames[r.lastStep], r.lastCode, r.lastTries, r.lastPin ? 1U : 0U, r.lastUnsaved ? 1U : 0U,
                           r.lastLost, r.lastMs, r.status, r.host, r.uic[0], r.uic[1], r.uic[2], r.uic[3], r.uic[4],
                           s.complete ? 1U : 0U, s.missing, s.speed[0], s.speed[1], s.speed[2], s.speed[3], s.speed[4], s.power, s.coreMhz, s.cfg0, s.cfg1, s.cfg2, s.ah8Cfg,

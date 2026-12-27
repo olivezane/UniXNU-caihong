@@ -43,5 +43,18 @@ int main()
     const uint32_t attended = withSense(0x02, attentionSense.b);
     const unsigned pauses[] = {50, 100, 200, 400, 1000, 1000};
     for (unsigned i = 0; i < 6; ++i) assert(pauseUs(0x08, i) == pauses[i] && pauseUs(0x28, i) == pauses[i] && !pauseUs(attended, i));
+    {   // Whether writes may be gone from the cache of the chip.
+        const auto gone = [](uint8_t format, uint8_t key, uint8_t code, unsigned length = 18, uint8_t lun = 0) {
+            Response r(format, key, length); r.b[0] = 0x21; r.b[2] = lun; r.b[7] = 2;
+            r.b[(format & 0x7f) >= 0x72 ? 36 : 46] = code;
+            return cacheGone(r.b);
+        };
+        for (uint8_t format : {0x70, 0xf0, 0x72}) {
+            assert(gone(format, 6, 0x29) && !gone(format, 6, 0x2a) && !gone(format, 6, 0x3f) && !gone(format, 3, 0x11) && !gone(format, 5, 0x20));
+            assert(!gone(format, 6, 0x29, 18, 0xd0));      // another logical unit
+        }
+        assert(gone(0x71, 3, 0x0c) && gone(0x73, 3, 0x0c) && gone(0x70, 0, 0, 0) && gone(0x70, 6, 0x2a, 8));
+        Response good(0x70, 6); good.b[0] = 0x21; good.b[46] = 0x29; assert(!cacheGone(good.b));    // GOOD: what is behind it means nothing
+    }
     puts("ufs retry ok");
 }

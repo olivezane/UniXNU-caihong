@@ -14,6 +14,8 @@ static volatile uint32_t gPadLostMask = 0;   // slots whose command the controll
 static PadUfsReset::Unsaved gPadUnsaved;
 static uint64_t gPadFlushMark[kSlots] = {};
 
+extern "C" bool padUfsWriteRefused (uint8_t opcode);   // PadUfsMcq.inc
+extern "C" bool padUfsFlushed (unsigned slot);
 extern "C" bool padUfsIssueWait (unsigned slot);
 extern "C" int padUfsRecover (unsigned slot);   // 0 give up, 1 look again, 2 send again, -1 a command of the reset itself
 

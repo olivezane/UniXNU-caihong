@@ -25,6 +25,21 @@ inline uint32_t senseKey(const uint8_t *rsp)
     return 0;   // 0x71 and 0x73 tell of an earlier command
 }
 
+// True when LUN 0 says that writes it had already reported as done may be gone from its cache: it was reset (UNIT ATTENTION, additional
+// sense code 29h, SPC-4), an earlier command failed (deferred error), or a CHECK CONDITION without sense data. Said once, to whichever
+// command comes first. The stock kernel sends that command again and the next flush succeeds; here the loss is not hidden.
+inline bool cacheGone(const uint8_t *rsp)
+{
+    if (rsp[0] != 0x21 || rsp[2] || rsp[7] != CheckCondition) return false;
+    const uint32_t segment = uint32_t(rsp[10]) << 8 | rsp[11], length = uint32_t(rsp[32]) << 8 | rsp[33];
+    if (segment < 2 || length > segment - 2 || length < 2) return true;
+    const uint8_t *sense = rsp + 34;
+    const uint8_t format = sense[0] & 0x7f;
+    if (format == 0x70) return (sense[2] & 15) == UnitAttention && (length < 13 || sense[12] == 0x29);
+    if (format == 0x72) return (sense[1] & 15) == UnitAttention && (length < 3 || sense[2] == 0x29);
+    return true;
+}
+
 // A status with the sense key above its 16 bits (response and SCSI status), for `again`.
 inline uint32_t withSense(uint32_t status, const uint8_t *rsp) { return status == CheckCondition ? status | senseKey(rsp) << 16 : status; }
 inline bool attention(uint32_t status) { return status == (CheckCondition | UnitAttention << 16); }

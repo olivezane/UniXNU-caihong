@@ -45,6 +45,8 @@ class UfsReset(unittest.TestCase):
             seconds = os.environ.get("PAD_UFS_SECONDS", "20")
             binary = self.build(directory, source, "-fsanitize=address,undefined", "-pthread", "-Wno-unused", "-Wno-attributes")
             runs = [subprocess.Popen([binary, seconds, seed], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for seed in ("1", "2", "3")]
+            runs += [subprocess.Popen([binary, "1", seed, how], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                     for seed in ("1", "2", "3") for how in ("chip", "link")]
             for run in runs:
                 out = run.communicate(timeout=int(seconds) + 90)[0]
                 self.assertEqual(run.returncode, 0, out[-4000:])

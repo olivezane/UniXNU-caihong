@@ -128,7 +128,11 @@ static unsigned padMcqDrainCq (PadMcqHwQueue &hwq, bool fromIrq)
         continue;
       }
       const unsigned s = static_cast<unsigned> (slotIdx);
-      if (gSlotOpcode[s] == 0x2aU) gPadUnsaved.wrote ();   // before anybody can hear of it
+      // Before anybody can hear of it.
+      const uint8_t *rsp = gSlotGeom[s].ucd + kRspOffset;
+      if (!ocs) cacheInvalidate (rsp, 64);
+      if (!ocs && PadUfsRetry::cacheGone (rsp)) gPadUnsaved.lose ();
+      else if (gSlotOpcode[s] == 0x2aU) gPadUnsaved.wrote ();
       __atomic_store_n (&gPadMcq.slotOcs[s], ocs, __ATOMIC_RELEASE);
       __atomic_and_fetch (&gPadMcq.activeMask, ~(1U << s), __ATOMIC_RELEASE);
       __atomic_and_fetch (&gOutstanding, ~gSlotGeom[s].bit, __ATOMIC_RELEASE);
@@ -161,6 +165,26 @@ static void padMcqPollAllCqs (void)
     (void) padMcqDrainCq (gPadMcq.q[i], false);
   }
   padUfsAsyncIrqFlushWake ();
+}
+
+// After the storage chip lost writes that it had reported as done, nothing is written until the restart: APFS writes its new checkpoint
+// after a flush, so what is on the flash stays the last whole one. UNMAP could take blocks of that one away. A panic text is still written.
+extern "C" bool padUfsWriteRefused (uint8_t opcode)
+{
+  if ((opcode != 0x2aU && opcode != 0x35U && opcode != 0x42U) || !__atomic_load_n (&gPadUnsaved.lost, __ATOMIC_ACQUIRE) || gHostPanic) return false;
+  static volatile bool told = false;
+  if (!__atomic_exchange_n (&told, true, __ATOMIC_RELAXED))
+    IOLog ("OPD2404 UFS: the storage chip was reset and may have lost writes; nothing is written until the restart\n");
+  return true;
+}
+
+// A flush has succeeded. The chip tells of its reset to the first command after it, which may wait in another queue.
+extern "C" bool padUfsFlushed (unsigned slotIdx)
+{
+  padMcqPollAllCqs ();
+  if (__atomic_load_n (&gPadUnsaved.lost, __ATOMIC_ACQUIRE) && !gHostPanic) return false;
+  gPadUnsaved.flushed (gPadFlushMark[slotIdx]);
+  return true;
 }
 
 extern "C" uint32_t padMcqPollSlot (unsigned slotIdx)

@@ -188,6 +188,8 @@ int main()
         u.flushed(first); assert(u.any());
         u.flushed(second); assert(!u.any());
         u.flushed(first); assert(!u.any());
+        u.lose(); assert(!u.lost);           // a reset takes nothing when all is written
+        u.wrote(); u.lose(); assert(u.lost);
     }
     {   // Three resets within a minute, not four. Afterwards again.
         Limit l; assert(l.allow(0) && l.allow(10000) && l.allow(20000) && !l.allow(30000) && !l.allow(59000) && l.allow(60001) && !l.allow(60002) && l.allow(70001));

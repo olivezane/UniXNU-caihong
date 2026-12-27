@@ -69,7 +69,8 @@ struct Hardware {
   std::map<uint32_t, std::vector<uint8_t>> flash, cache;   // by LBA
   uint32_t head[4] = {}, cqTail[4] = {};
   bool coreReset = false, linked = true, inited = true, hung = false, broken = false, quietEnd = false;
-  std::atomic<bool> masked { true }, stop { false };
+  bool attention = false, linkResets = false;     // the storage chip has a reset to report; it resets itself with every new link
+  std::atomic<bool> masked { true }, stop { false }, forgets { false };   // forgets: the chip has lost writes on its own
   unsigned pins = 0, cores = 0;
   std::mt19937 rng { 1 };
   static constexpr uint64_t HC = UFS_HC_BASE, SQD = 0x1da5000, VS = 0x1da4000, CFG = UFS_HC_BASE + 0x20 * 0x200;
@@ -105,15 +106,17 @@ struct Hardware {
       if ((v & 1) && !coreReset) {
         CHECK (masked && !(r[HC + 0x34] & 1));
         ++cores; hung = quietEnd = false; linked = false;
+        if (linkResets) chipReset ();
         for (auto &x : r) if (storage (x.first) && x.first != HC && x.first != HC + 4 && x.first != HC + 8 && x.first != HC + 0xe4) x.second = 0;
         for (unsigned q = 0; q < 4; ++q) head[q] = cqTail[q] = 0;
         r[0x01d80000 + 0x5a8] = 0;
       }
       coreReset = v & 1;
     }
-    if (a == 0x0f1df000 && !(v & 1) && (r[a] & 1)) { ++pins; cache.clear (); inited = false; }     // what was not flushed is gone
+    if (a == 0x0f1df000 && !(v & 1) && (r[a] & 1)) { ++pins; chipReset (); inited = false; }
     r[a] = v;
   }
+  void chipReset () { cache.clear (); attention = true; }     // what was not flushed is gone, and the next command is told so
   uint8_t *at (const uint32_t *w) { return reinterpret_cast<uint8_t *> (uint64_t (w[0]) | uint64_t (w[1]) << 32); }
   void execute (unsigned q) {
     const uint32_t *w = reinterpret_cast<uint32_t *> (uint64_t (r[CFG + q * 0x40 + 4]) | uint64_t (r[CFG + q * 0x40 + 8]) << 32) + head[q] * 8;
@@ -127,14 +130,17 @@ struct Hardware {
       rsp[0] = 0x21;
       const uint8_t *c = u + 16;
       uint32_t lba = uint32_t (c[2]) << 24 | uint32_t (c[3]) << 16 | uint32_t (c[4]) << 8 | c[5], blocks = uint32_t (c[7]) << 8 | c[8];
-      if (c[0] == 0x35) { for (auto &x : cache) flash[x.first] = x.second; cache.clear (); }
+      if (attention) { rsp[7] = 2; rsp[11] = 20; rsp[33] = 18; rsp[34] = 0x70; rsp[36] = 6; rsp[46] = 0x29; attention = false; }
+      else if (c[0] == 0x35) { for (auto &x : cache) flash[x.first] = x.second; cache.clear (); }
       else if (c[0] == 0x28 || c[0] == 0x2a) {
         const uint32_t *prd = reinterpret_cast<uint32_t *> (u + 1024);
         uint8_t *data = at (prd);
         CHECK ((w[7] & 0xffff) == 1 && prd[3] + 1 == blocks * 4096);
         for (uint32_t i = 0; i < blocks; ++i) {
           if (c[0] == 0x2a) (c[1] & 8 ? flash : cache)[lba + i].assign (data + i * 4096, data + i * 4096 + 4096);
-          else { auto f = cache.find (lba + i); if (f == cache.end ()) f = flash.find (lba + i); CHECK (f != flash.end ()); memcpy (data + i * 4096, f->second.data (), 4096); }
+          else { auto f = cache.find (lba + i); if (f == cache.end ()) f = flash.find (lba + i);
+                 if (f == flash.end () && forgets) { memset (data + i * 4096, 0, 4096); continue; }
+                 CHECK (f != flash.end ()); memcpy (data + i * 4096, f->second.data (), 4096); }
           if (c[0] == 0x2a && (c[1] & 8)) cache.erase (lba + i);
         }
       } else CHECK (c[0] == 0);
@@ -285,7 +291,14 @@ static void worker (unsigned id)
     const unsigned blocks = 1 + rng () % 4, at = rng () % (kArea - blocks), op = rng () % 16;
     const uint64_t rel = id * 1000 + at;
     IOReturn s = 0;
-    if (op == 0) s = testSync ();
+    if (op == 0) {
+      s = testSync ();
+      std::lock_guard<std::mutex> l (gHw.m);     // what a good flush covers is on the flash
+      if (!s) for (unsigned i = 0; i < kArea; ++i) if (expect[i]) {
+        const auto f = gHw.flash.find (static_cast<uint32_t> (gStoreRegionFirst + id * 1000 + i));
+        CHECK (f != gHw.flash.end () && !memcmp (f->second.data (), &expect[i], 4));
+      }
+    }
     else if (op < 8 && !gPauseWrites) {
       const uint32_t tag = rng () | 1;
       for (unsigned i = 0; i < blocks * 1024; ++i) reinterpret_cast<uint32_t *> (data)[i] = tag + i;
@@ -297,12 +310,13 @@ static void worker (unsigned id)
       if (!known) continue;
       memset (data, 0xee, blocks * 4096);
       s = transfer (&b, rel, blocks, false, false, op & 1);
-      if (!s) for (unsigned i = 0; i < blocks; ++i) for (unsigned k = 0; k < 1024; k += 341) CHECK (reinterpret_cast<uint32_t *> (data)[i * 1024 + k] == expect[at + i] + k);
+      if (!s && !gHw.forgets) for (unsigned i = 0; i < blocks; ++i) for (unsigned k = 0; k < 1024; k += 341) CHECK (reinterpret_cast<uint32_t *> (data)[i * 1024 + k] == expect[at + i] + k);
     }
-    if (s) { ++gErrors; if (gHost.poisoned) break; CHECK (!"an error although the storage works"); }
+    if (s) { ++gErrors; if (gHost.poisoned) break; if (gPadUnsaved.lost) { CHECK (op < 8); continue; } CHECK (!"an error although the storage works"); }
     ++gOps;
     if (rng () % 64 == 0) (void) opd2404_ufs_reset_enabled ();
   }
+  for (unsigned i = 0; i < 1000 && b.refs != 1; ++i) IOSleep (1);      // the driver lets go of it just after it has reported the end
   CHECK (b.refs == 1);
 }
 
@@ -338,6 +352,37 @@ int main (int argc, char **argv)
   for (unsigned i = 0; i < 10; ++i) workers.emplace_back (worker, i);
   // Somebody who reads the statistics all the time.
   std::thread reader ([] { char text[1280]; while (!gStop) { (void) opd2404_ufs_mcq_report (text, sizeof (text)); (void) opd2404_ufs_reset_report (text, sizeof (text)); IOSleep (1); } });
+
+  if (argc > 3) {     // The storage chip loses its cache: "chip" on its own, "link" when only the controller is reset.
+    const bool link = !strcmp (argv[3], "link");
+    IOSleep (300);
+    CHECK (!gPadUnsaved.lost);
+    { std::lock_guard<std::mutex> l (gHw.m); gHw.linkResets = link; }
+    gHw.forgets = true;
+    unsigned tries = 0;
+    for (; tries < 200 && !gPadUnsaved.lost; ++tries) {
+      gPadResetLimit = {};
+      if (link) CHECK (opd2404_ufs_reset_trigger (2) == 0);
+      else { std::lock_guard<std::mutex> l (gHw.m); gHw.chipReset (); }
+      IOSleep (20);
+    }
+    CHECK (gPadUnsaved.lost && !gHost.poisoned);
+    IOSleep (50);
+    std::map<uint32_t, std::vector<uint8_t>> cache;
+    { std::lock_guard<std::mutex> l (gHw.m); gHw.linkResets = false; cache = gHw.cache; }
+    CHECK (testSync () == kIOReturnIOError);
+    const uint64_t ops = gOps, errors = gErrors;
+    IOSleep (200);
+    CHECK (gOps > ops && gErrors > errors);      // reads go on, writes do not
+    { std::lock_guard<std::mutex> l (gHw.m); CHECK (cache == gHw.cache); }
+    gStop = true;
+    for (auto &w : workers) w.join ();
+    reader.join ();
+    CHECK (!gPadAsyncInFlight);
+    printf ("stopped writing after %u resets, ops=%llu errors=%llu\nok\n", tries, static_cast<unsigned long long> (gOps), static_cast<unsigned long long> (gErrors));
+    fflush (stdout);
+    _exit (0);
+  }
 
   std::mt19937 rng (argc > 2 ? static_cast<unsigned> (atoi (argv[2])) : 7);
   const uint64_t end = mach_absolute_time () + seconds * 1000000000ULL;
@@ -376,7 +421,7 @@ int main (int argc, char **argv)
   char text[1280];
   (void) opd2404_ufs_reset_report (text, sizeof (text));
   printf ("%s\n", text);
-  CHECK (!gErrors && !gHost.poisoned && gPadRecover.good >= rounds && !gPadRecover.failed && gHw.pins && gHw.pins < gHw.cores && gKeys >= 2 * rounds);
+  CHECK (!gErrors && !gHost.poisoned && !gPadUnsaved.lost && gPadRecover.good >= rounds && !gPadRecover.failed && gHw.pins && gHw.pins < gHw.cores && gKeys >= 2 * rounds);
   printf ("rounds=%u asked=%u resets=%u with device=%u ops=%llu\n", rounds, asked, gHw.cores, gHw.pins, static_cast<unsigned long long> (gOps));
 
   // A link that does not come back: every command ends with an error, soon, and the controller is off.

@@ -250,12 +250,14 @@ template <class Port> struct Machine {
 // While there are others the reset line of the storage chip stays alone: nothing in the stock firmware says that its cache survives that.
 struct Unsaved {
     uint64_t done = 0, saved = 0;       // writes that ended, and how many of them were there when the last good flush was sent
+    volatile bool lost = false;         // the storage chip was reset while there were others: they may be gone, and nobody can write them again
     void wrote() { __atomic_add_fetch(&done, 1, __ATOMIC_ACQ_REL); }
     uint64_t mark() const { return __atomic_load_n(&done, __ATOMIC_ACQUIRE); }
     void flushed(uint64_t marked) {
         uint64_t old = __atomic_load_n(&saved, __ATOMIC_RELAXED);
         while (marked > old && !__atomic_compare_exchange_n(&saved, &old, marked, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {}
     }
+    void lose() { if (any()) __atomic_store_n(&lost, true, __ATOMIC_RELEASE); }
     bool any() const { return __atomic_load_n(&done, __ATOMIC_ACQUIRE) != __atomic_load_n(&saved, __ATOMIC_ACQUIRE); }
 };
 

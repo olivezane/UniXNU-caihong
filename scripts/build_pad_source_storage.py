@@ -403,7 +403,10 @@ if direct_ufs:
             "  uint32_t ocs = 0xf;\n  return hostIssue (slot, direction ? direction",
         "  IOReturn result = *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;\n":
             "  IOReturn result = *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;\n"
-            "  if (!*scsiStatus && slot.ucd[16] == 0x35) gPadUnsaved.flushed (gPadFlushMark[slot.index]);\n",
+            "  if (!*scsiStatus && slot.ucd[16] == 0x35 && !padUfsFlushed (slot.index)) result = kIOReturnIOError;\n",
+        "  if (!hostClearUcd (slot)) return kIOReturnNotReady;\n  uint8_t *ucd = slot.ucd;\n  const uint8_t tag = static_cast<uint8_t> (slot.entry);\n  ucd[0] = 0x01; ":
+            "  if (padUfsWriteRefused (cdb[0])) return kIOReturnIOError;\n"
+            "  if (!hostClearUcd (slot)) return kIOReturnNotReady;\n  uint8_t *ucd = slot.ucd;\n  const uint8_t tag = static_cast<uint8_t> (slot.entry);\n  ucd[0] = 0x01; ",
     }
     fatal = "  if (read32 (gHost.hc, 0x20) & kUfsFatalStatus) {\n"
     if commands_source.count(fatal) != 2:
