@@ -2,7 +2,10 @@
 """Copy sheng's pinned Ath12kWifi module and apply this tablet's patches to the copy; the pinned checkout stays as it is.
 
 As a program: build the copy with its tests on this computer and run them (the supplicant against an offline access point, and
-original cfg80211/mac80211 with a simulated radio). Neither needs Wi-Fi hardware."""
+original cfg80211/mac80211 with a simulated radio). Neither needs Wi-Fi hardware.
+
+With UNIXNU_PAD_AWDL=1 both use the newer module with software AWDL (AirDrop), pinned as unixnu-sheng-awdl, and its own patches."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,8 +13,13 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULE = ROOT / "sources/UniXNU-sheng/drivers/Ath12kWifi"
-PATCHES = ROOT / "patches/wifi/module"
+AWDL = os.environ.get("UNIXNU_PAD_AWDL") == "1"
+SHENG = ROOT / ("sources/UniXNU-sheng-awdl" if AWDL else "sources/UniXNU-sheng")
+MODULE = SHENG / "drivers/Ath12kWifi"
+PATCHES = ROOT / ("patches/wifi/module-awdl" if AWDL else "patches/wifi/module")
+# Both modules name the same public sources (source-lock.json is identical).
+DEPS = ROOT / "sources/UniXNU-sheng/drivers/Ath12kWifi/deps"
+OUTPUT = ROOT / ("out/wifi-wcn7850-awdl" if AWDL else "out/wifi-wcn7850")
 
 
 def stage(destination: Path, tests: bool = False) -> Path:
@@ -37,12 +45,17 @@ def stage(destination: Path, tests: bool = False) -> Path:
     (destination / "out").mkdir(exist_ok=True)
     deps = destination / "deps"
     if not deps.is_symlink():
-        deps.symlink_to((MODULE / "deps").resolve())
+        deps.symlink_to(DEPS.resolve())
     return destination
 
 
 if __name__ == "__main__":
-    copy = stage(ROOT / "out/wifi-wcn7850/module-test", tests=True)
+    copy = stage(OUTPUT / "module-test", tests=True)
+    tests = ["test-supplicant.py", "test-mainline-runtime.py", "test-control-endpoint.py"]
     # They share no output and run side by side.
-    runs = [subprocess.Popen([sys.executable, copy / "tools" / test]) for test in ("test-supplicant.py", "test-mainline-runtime.py", "test-control-endpoint.py")]
-    raise SystemExit(max(abs(run.wait()) for run in runs))
+    runs = [subprocess.Popen([sys.executable, copy / "tools" / test]) for test in tests]
+    failed = max([abs(run.wait()) for run in runs])
+    # These lay out the module's source tree again, so one after the other.
+    for test in ("test-p2p-awdl.py", "test-awdl-proto.py", "test-reg-range.py") if AWDL else ():
+        failed = max(failed, subprocess.run([sys.executable, copy / "tools" / test]).returncode)
+    raise SystemExit(failed)

@@ -2,6 +2,7 @@
 #ifdef XNU_PAD_IRIS33
 #include "PadPlatformLock.h"
 #endif
+#include "PadQupSerialVote.h"
 struct PadWifiRail { const char *name; uint32_t millivolts; };
 struct PadWifiPhyWord { uint32_t offset, value, delay; };
 #include "PadWifiProfile.inc"
@@ -111,6 +112,13 @@ static bool padWifiOutbound(uintptr_t atu, unsigned region, uint32_t base, uint3
 
 #include "PadWifiDma.inc"
 
+// Why the link is trained. Resume: the chip kept its power and its firmware (PadWifiLinkSleep.inc). Restart: it is switched off and on
+// under a running driver. In both the driver's DMA memory is in use and stays.
+enum class PadWifiTraining { Start, Retry, Resume, Restart };
+#ifdef XNU_PAD_AWDL
+static void padWifiReattach(uintptr_t root, uintptr_t parf, PadWifiPower &s, PadWifiTraining why);
+#endif
+
 static void padWifiEnumerate(uintptr_t root, uintptr_t parf, PadWifiPower &s)
 {
     // FDT PCIe0 iATU, type-0 configuration and the stock WCN7850 BAR0.
@@ -180,8 +188,9 @@ static void padWifiEnumerate(uintptr_t root, uintptr_t parf, PadWifiPower &s)
         padWifiDmaDomain(s, c, parf);
 }
 
-static void padWifiTrain(PadWifiPower &s, bool isRetry)
+static void padWifiTrain(PadWifiPower &s, PadWifiTraining why)
 {
+    const bool isRetry = why != PadWifiTraining::Start;
     s.step = 3;
     s.clocks = 0; s.phy = 0; s.ltssm = 0; s.root = 0;
     s.endpoint = 0; s.bar = 0; s.version = 0; s.bhi = 0; s.ee = 0;
@@ -197,11 +206,13 @@ static void padWifiTrain(PadWifiPower &s, bool isRetry)
     padWifiBits(p, 0, 0x3ff, 0x201);
     padWifiBits(p, 0x1000, 0x3ff, 7);  // GPIO95 is PCIe0 CLKREQ_N function 1.
     padWifiBits(p, 0x2000, 0x3ff, 3);
-    padWifiBits(w, 4, 2, 0);
-    padWifiBits(w, 0, 0x3ff, (1u << 9) | (7u << 6) | 3);
-    IOSleep(isRetry ? 100 : 60);
-    padWifiBits(w, 4, 2, 2);
-    IOSleep(isRetry ? 100 : 80);
+    if (why != PadWifiTraining::Resume) {
+        padWifiBits(w, 4, 2, 0);
+        padWifiBits(w, 0, 0x3ff, (1u << 9) | (7u << 6) | 3);
+        IOSleep(isRetry ? 100 : 60);
+        padWifiBits(w, 4, 2, 2);
+        IOSleep(isRetry ? 100 : 80);
+    }
     s.step = 4;
     padWifiBits(g, 0x5214c, 9, 0);
     padWifiBits(g, 0x6b004, 1, 0);
@@ -216,7 +227,8 @@ static void padWifiTrain(PadWifiPower &s, bool isRetry)
     padWifiBits(g, 0x6b05c, 0x71f, 0x605); padWifiBits(g, 0x6b058, 1, 1);
     if (!padWifiWait(g, 0x6b074, 1, 0, 500) || !padWifiWait(g, 0x6b058, 1, 0, 500)) return;
     padWifiBits(g, 0x6b070, 3, 2);
-    padWifiBits(g, 0x52008, 0x7f, 0x7f);
+    // The serial engines of other drivers vote in the same register.
+    if (padUpdateQupSerialVotes(reinterpret_cast<volatile uint32_t *>(g + 0x52008), 0x7f, 0x7f) == UINT32_MAX) return;
     constexpr uint32_t vote0 = (1u << 12) | (1u << 19) | (1u << 22);
     padWifiBits(g, 0x52000, vote0, vote0);
     padWifiBits(ref->getVirtualAddress(), 0x100, 1, 1);
@@ -240,6 +252,8 @@ static void padWifiTrain(PadWifiPower &s, bool isRetry)
     write32(f, 0x350, 0); write32(f, 0, 0x365e);
     padWifiBits(f, 0x174, 1u << 4, 1u << 4);
     write32(f, 0x358, 0x4000000);  // qcom,slv-addr-space-size on this RC
+    // Set by padWifiLinkOff; msm_pcie_enable_link clears it before it releases PERST#.
+    if (why == PadWifiTraining::Resume || why == PadWifiTraining::Restart) padWifiBits(f, 0x2c4, 1, 0);
     for (const auto &word : padWifiPhySequence) {
         write32(q, word.offset, word.value);
         __asm__ volatile("dsb sy" ::: "memory");
@@ -262,8 +276,25 @@ static void padWifiTrain(PadWifiPower &s, bool isRetry)
         if (s.ltssm == 0x11 && (read32(d, 0x72c) & 16)) { s.step = 9; break; }
         IOSleep(1);
     }
-    if (s.step == 9) padWifiEnumerate(d, f, s);
+    if (s.step != 9) return;
+#ifdef XNU_PAD_AWDL
+    if (why == PadWifiTraining::Resume || why == PadWifiTraining::Restart) { padWifiReattach(d, f, s, why); return; }
+#endif
+    padWifiEnumerate(d, f, s);
 }
+
+// Whether the PCIe controller of the Wi-Fi chip or its PHY has power (GCC 0x6b004 and 0x6c000, bit 31). For PadSleep.cpp: callable with
+// interrupts masked. Not known counts as yes.
+static volatile uint32_t *padWifiGdsc;
+extern "C" bool opd2404_wifi_link_powered(void)
+{
+    volatile uint32_t *gdsc = __atomic_load_n(&padWifiGdsc, __ATOMIC_ACQUIRE);
+    return !gdsc || ((gdsc[0x004 / 4] | gdsc[0x1000 / 4]) & (1u << 31));
+}
+
+#ifdef XNU_PAD_AWDL
+#include "PadWifiLinkSleep.inc"
+#endif
 
 extern "C" unsigned opd2404_wifi_power_report(char *text, size_t room)
 {
@@ -276,6 +307,9 @@ extern "C" unsigned opd2404_wifi_power_report(char *text, size_t room)
         ready, w.attempts, w.step, w.rails, w.core, w.domain, w.clocks, w.phy, w.root, w.ltssm,
         w.endpoint, w.bar, w.version, w.bhi, w.ee, w.bank, w.slot, w.sidRoot, w.sidRadio, w.sidConfig);
     if (n > 0 && static_cast<size_t>(n) < room - used) used += static_cast<unsigned>(n);
+#ifdef XNU_PAD_AWDL
+    used += padReportWifiLink(text + used, room - used);
+#endif
     return used;
 }
 
@@ -283,7 +317,7 @@ extern "C" bool opd2404_wifi_retrain_pci(void)
 {
     PadWifiPower state = padWifiPower;
     ++state.attempts;
-    padWifiTrain(state, true);
+    padWifiTrain(state, PadWifiTraining::Retry);
     padWifiPower = state;
     __atomic_store_n(&padWifiPowerReady, 1u, __ATOMIC_RELEASE);
     IOLog("OPD2404 WiFi retrain: attempts=%u step=%u ltssm=%x ep=%08x bar=%08x bhi=%x ee=%x bank=%u slot=%u\n",
@@ -294,6 +328,10 @@ extern "C" bool opd2404_wifi_retrain_pci(void)
 
 static void padWifiPowerThread(void *, wait_result_t)
 {
+    if (auto page = padMapA750Mmio(0x0016b000, 0x2000)) {
+        page->retain();     // for as long as the system runs
+        __atomic_store_n(&padWifiGdsc, reinterpret_cast<volatile uint32_t *>(page->getVirtualAddress()), __ATOMIC_RELEASE);
+    }
     PadWifiPower state{};
     unsigned gpu = 0, activate = 0;
     if (PE_parse_boot_argn("opd2404-a750-clock-observe", &gpu, sizeof(gpu)) && gpu &&
@@ -312,7 +350,7 @@ static void padWifiPowerThread(void *, wait_result_t)
     if (railsReady) {
         for (unsigned attempt = 1; attempt <= 3; ++attempt) {
             state.attempts = attempt;
-            padWifiTrain(state, attempt > 1);
+            padWifiTrain(state, attempt > 1 ? PadWifiTraining::Retry : PadWifiTraining::Start);
             if (state.step == 18) break;
             IOLog("OPD2404 WiFi power: attempt %u failed at step=%u clocks=%x phy=%x ltssm=%x ep=%08x bhi=%x ee=%x%s\n",
                   attempt, state.step, state.clocks, state.phy, state.ltssm, state.endpoint, state.bhi, state.ee,

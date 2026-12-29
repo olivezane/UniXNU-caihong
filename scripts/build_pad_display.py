@@ -1149,8 +1149,11 @@ def main():
             if wifi_stack:
                 ethernet_probe = TREE / "build/opd2404-drivers/ShengEthernet.cpp"
                 sys.path.insert(0, str(DEVICE / "scripts"))
-                from compose_pad_wifi import network_source
+                from compose_pad_wifi import AWDL, AWDL_PACKAGE, network_source
                 net = network_source(DEVICE, "ShengEthernet.cpp")
+                if AWDL:
+                    ring = DEVICE / AWDL_PACKAGE / "WifiAwdlIoucRing.h"
+                    ethernet_probe.with_name(ring.name).write_bytes(ring.read_bytes())
                 # In 26C5035r a country-code GET carries three bytes in the
                 # envelope and has a three-byte output. A scalar GET carries
                 # zero input bytes and uses a four-byte value slot.

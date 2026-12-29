@@ -748,8 +748,11 @@ if direct_ufs:
         sys.path.insert(0, str(device / "scripts"))
         from compose_pad_wifi import compose
         wifi_package = device / "sources/UniXNU-sheng/package"
-        wifi_module = device / "sources/UniXNU-sheng/drivers/Ath12kWifi"
+        awdl = os.environ.get("UNIXNU_PAD_AWDL") == "1"
+        wifi_module = device / f"sources/UniXNU-sheng{'-awdl' if awdl else ''}/drivers/Ath12kWifi"
         compose(device, wifi_inputs)
+        if awdl:
+            flags.append("-DXNU_PAD_AWDL=1")
         flags += ["-DXNU_PAD_WIFI_STACK=1", "-I", str(wifi_package), "-I", str(wifi_module / "include")]
     smmu_pr6 = device / ".cache/pad-metal-linux/opd2404-smmu4k-pr6"
     smmu_dir = smmu_pr6 if (smmu_pr6 / "ArmSmmu4KLive.h").exists() else device / "sources/UniXNU/kits/ArmSmmu4K"
@@ -837,6 +840,8 @@ if direct_ufs:
     if wifi_stack:
         touch_sources.extend([device / "package/PadWifiRuntime.cpp", wifi_inputs / "WifiFirmware.c",
                               wifi_inputs / "WifiNet.cpp"])
+        if awdl:
+            touch_sources.append(wifi_inputs / "awdl/WifiAwdl.cpp")
         archive = "    archive = out / 'libShengSourceStorage.a'"
         if source.count(archive) != 1:
             raise SystemExit("Review the upstream storage archive composition")

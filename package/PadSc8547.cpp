@@ -19,6 +19,14 @@ constexpr uint64_t kTlmm = 0x0f100000ULL;
 constexpr uint64_t kSe[2] = { 0x00988000ULL, 0x00980000ULL }; // [0]=Master (SE2), [1]=Slave (SE0)
 constexpr uint64_t kSeSize = 0x4000ULL;
 constexpr uint8_t kSc8547Addr = 0x6fu;
+// The stock probes read register 0x36 and compare it with 0x67 (oplus_chg_v2.ko sc8547a_driver_probe, sc8547_slave_charger_probe): an
+// SC8547A. Register 7 then gets other values than on the older SC8547. Bit 7, which turns the pump on, is never set here.
+constexpr uint8_t kChipReg = 0x36u, kChipSc8547A = 0x67u;
+inline uint8_t pumpOff(bool slave, uint8_t chip)
+{
+    if (chip == kChipSc8547A) return slave ? 0x01u : 0x00u;
+    return slave ? 0x05u : 0x04u;
+}
 
 // GCC_QUPV3_I2C_S_AHB (BIT 7), CORE (BIT 8), S0 (BIT 10, 0x17004/0x17008), S2 (BIT 12, 0x1703c/0x17040)
 constexpr uint32_t kGccVoteOff = 0x52008u;
@@ -189,9 +197,9 @@ bool applyPdqcLocked()
     // ovp_reg from OPD2404 stock FDT = 0x36 (12V VAC/VBUS OVP), VOOCPHY off (0x2b = 0x00).
     if (gSc.present[0]) {
         bool ok = scWriteReg(0, 0x00u, 0x2eu) &&
-                  scWriteReg(0, 0x04u, 0x36u) &&
                   scWriteReg(0, 0x02u, 0x01u) &&
-                  scWriteReg(0, 0x07u, 0x04u) &&
+                  scWriteReg(0, 0x04u, 0x36u) &&
+                  scWriteReg(0, 0x07u, pumpOff(false, gSc.devId[0])) &&
                   scWriteReg(0, 0x09u, 0x10u) &&
                   scWriteReg(0, 0x11u, 0x00u) &&
                   scWriteReg(0, 0x2bu, 0x00u);
@@ -202,7 +210,7 @@ bool applyPdqcLocked()
     if (gSc.present[1]) {
         bool ok = scWriteReg(1, 0x02u, 0x01u) &&
                   scWriteReg(1, 0x04u, 0x36u) &&
-                  scWriteReg(1, 0x07u, 0x05u) &&
+                  scWriteReg(1, 0x07u, pumpOff(true, gSc.devId[1])) &&
                   scWriteReg(1, 0x09u, 0x00u) &&
                   scWriteReg(1, 0x11u, 0x00u) &&
                   scWriteReg(1, 0x2bu, 0x00u);
@@ -227,8 +235,7 @@ void initLocked()
     for (unsigned i = 0; i < 2; ++i) {
         if (!setupBus(i)) continue;
         uint8_t id = 0;
-        // SC8547A device ID register is 0x31 (or 0x36 on SC8547D) — read 0x31 first.
-        if (scReadReg(i, 0x31u, id)) {
+        if (scReadReg(i, kChipReg, id)) {
             gSc.present[i] = true;
             gSc.devId[i] = id;
             refreshRegsLocked(i);

@@ -131,6 +131,8 @@ These versions accept all of his edits; he does not publish his own:
 The full commits are in `configs/companion-pins.toml`; `build_first_boot.sh` stops when a checkout differs. Change the pin together with the checkout.
 `scripts/package.sh` stays the template of the pinned UniXNU: the newer one passes `--gpu-backend`, which that version does not know.
 
+- `UNIXNU_PAD_AWDL=1` before the build command makes the AirDrop image: newer Wi-Fi module from `sources/UniXNU-sheng-awdl` (pin `unixnu-sheng-awdl`) and `awdl=1`. It writes to the same
+  `out/first-boot/`, so copy the images away and build the default again.
 - `build_first_boot.sh` builds everything; `--kernel` keeps the firmware, `--payload-only` the kernel too, `--system` also makes `userdata-system.img` for another macOS build.
 - Boot area and macOS must be of one build: the kernel starts only the system it was signed for. For a new build also renew the interface tables
   (`gen_pad_26c91_abi.py`), the trust lists (`build_base_addon.py`) and the fixed BuildID in `coreos/SystemVersion.plist`.

@@ -1,15 +1,29 @@
 """Reuse sheng's portable ath12k platform callbacks with the OPD2404 transport."""
 from pathlib import Path
+import os
 import subprocess
+import tempfile
+
+# AirDrop: software AWDL of the pinned unixnu-sheng-awdl (patches/wifi/*-awdl.patch).
+AWDL = os.environ.get("UNIXNU_PAD_AWDL") == "1"
+AWDL_PACKAGE = "sources/UniXNU-sheng-awdl/package"
 
 
 def network_source(device: Path, name: str) -> str:
     source = device / "sources/UniXNU-sheng/package" / name
     patch = device / "patches/wifi" / (source.stem + ".patch")
-    return subprocess.check_output(
+    text = subprocess.check_output(
         ["patch", "--silent", "--batch", "--fuzz=0", "--output=-", source, patch],
         text=True,
     )
+    awdl = patch.with_name(source.stem + "-awdl.patch")
+    if AWDL and awdl.is_file():
+        with tempfile.TemporaryDirectory() as scratch:
+            first = Path(scratch) / name
+            first.write_text(text)
+            text = subprocess.check_output(
+                ["patch", "--silent", "--batch", "--fuzz=0", "--output=-", first, awdl], text=True)
+    return text
 
 
 def compose(device: Path, output: Path):
@@ -39,6 +53,18 @@ def compose(device: Path, output: Path):
     control = part("struct ControlClient {", "void wifiStack(volatile")
     (output / "PadAth12kCallbacks.inc").write_text(arena + alloc + firmware + cfg + control)
     (output / "PadWifiLogin.h").write_bytes((device / "package/PadWifiLogin.h").read_bytes())
+    if AWDL:
+        # In a folder of their own: WifiNet.cpp keeps the older headers of the same names.
+        folder = output / "awdl"
+        folder.mkdir(exist_ok=True)
+        for name in ("WifiAwdl.h", "WifiAwdlCore.h", "WifiAwdlIoucRing.h", "WifiLink.h", "WifiScan.h", "WifiScanResult.h"):
+            (folder / name).write_bytes((device / AWDL_PACKAGE / name).read_bytes())
+        awdl = (device / AWDL_PACKAGE / "WifiAwdl.cpp").read_text()
+        # Only the newer Bluetooth driver leaves room for channel 6. Ours (QcaBluetooth a474093) has no such function.
+        coex = "  if (sheng_bt_set_awdl_coex) sheng_bt_set_awdl_coex(ch6_active);"
+        if awdl.count(coex) != 1:
+            raise ValueError("Review the Bluetooth coexistence call of WifiAwdl.cpp")
+        (folder / "WifiAwdl.cpp").write_text(awdl.replace(coex, "  (void)ch6_active;"))
     (output / "WifiFirmware.c").write_text(network_source(device, "WifiFirmware.c"))
     # The donor's optional scheduler diagnostics depend on its BootUiTraceProbe.
     # Keep the traffic and stall counters on this board.

@@ -1,0 +1,515 @@
+Power saving, firmware restart (also of firmware lost in a sleep) and AWDL after a firmware restart, for Ath12kWifi aa9a1b0.
+diff --git a/include/nw_awdl_bridge.h b/include/nw_awdl_bridge.h
+index a451c6c..7770187 100644
+--- a/include/nw_awdl_bridge.h
++++ b/include/nw_awdl_bridge.h
+@@ -16,6 +16,8 @@ void nw_awdl_bridge_drain_scan_events(void);
+ void nw_awdl_bridge_preempt_roc(unsigned reason);
+ void nw_awdl_bridge_quiesce_p2p_device(unsigned reason);
+ void nw_awdl_bridge_step(void);
++/* From ath12k_core_halt() after a firmware crash: the next step builds the runtime again. */
++void nw_awdl_bridge_radio_restarted(void);
+ unsigned nw_awdl_bridge_next_wait_ms(unsigned maximum);
+ int nw_awdl_bridge_pending(void);
+ void nw_awdl_bridge_shutdown(void);
+diff --git a/src/nw_awdl_bridge.c b/src/nw_awdl_bridge.c
+index 7cc4623..a752586 100644
+--- a/src/nw_awdl_bridge.c
++++ b/src/nw_awdl_bridge.c
+@@ -1933,7 +1933,28 @@ static void awdl_hwdp_drain_ba_events(struct nw_awdl_runtime *rt, const struct n
+   }
+ }
+ 
++/* The firmware was started again after a crash: it knows nothing of the interfaces, peers and receive filter set up before. Called by
++ * ath12k_core_halt() with the wiphy lock held; the wireless worker then builds the runtime again (awdl_after_restart). */
++static bool g_awdl_radio_restarted;
++void nw_awdl_bridge_radio_restarted(void) {
++  awdl_lock_ensure();
++  lx_shared_spin_lock(&g_awdl_lock);
++  g_awdl_radio_restarted = g_awdl_rt != NULL;
++  lx_shared_spin_unlock(&g_awdl_lock);
++}
++static void awdl_after_restart(void) {
++  lx_shared_spin_lock(&g_awdl_lock);
++  const bool restarted = g_awdl_radio_restarted;
++  g_awdl_radio_restarted = false;
++  if (restarted && g_awdl_cfg.enable) g_awdl_cfg.dirty = true;
++  lx_shared_spin_unlock(&g_awdl_lock);
++  if (!restarted) return;
++  awdl_destroy_runtime(READ_ONCE(g_awdl_rt));
++  lx_log(4, "awdl: runtime built again after a firmware restart");
++}
++
+ void nw_awdl_bridge_step(void) {
++  awdl_after_restart();
+   awdl_apply_config_if_needed();
+   struct nw_awdl_runtime *rt = READ_ONCE(g_awdl_rt);
+   if (!rt) return;
+diff --git a/src/nw_cfg80211_control.c b/src/nw_cfg80211_control.c
+index 3b9bfaf..8db9cce 100644
+--- a/src/nw_cfg80211_control.c
++++ b/src/nw_cfg80211_control.c
+@@ -438,6 +438,19 @@ int nw_cfg80211_set_power(int enabled) {
+   if (enabled) radio_enabled = result == 0;
+   rtnl_unlock(); return result;
+ }
++/* Lets the radio sleep between the beacons while nothing is sent, as nl80211_set_power_save does. cfg80211 applies wdev->ps again
++ * each time the interface is opened, so it holds for later joins too. */
++int nw_cfg80211_set_power_save(int enabled) {
++  if (!primary) return -ENODEV;
++  struct wireless_dev *wdev = primary->ieee80211_ptr;
++  struct cfg80211_registered_device *rdev = wiphy_to_rdev(wdev->wiphy);
++  if (!rdev->ops->set_power_mgmt) return -EOPNOTSUPP;
++  rtnl_lock(); wiphy_lock(wdev->wiphy);
++  int result = rdev->ops->set_power_mgmt(wdev->wiphy, primary, enabled != 0, wdev->ps_timeout);
++  if (!result) wdev->ps = enabled != 0;
++  wiphy_unlock(wdev->wiphy); rtnl_unlock();
++  return result;
++}
+ static void ready(struct work_struct *work) {
+   (void)work;
+   if (primary && observer.ready) observer.ready(primary);
+diff --git a/src/nw_control.c b/src/nw_control.c
+index 15e0b8c..5879798 100644
+--- a/src/nw_control.c
++++ b/src/nw_control.c
+@@ -62,6 +62,11 @@ static int enqueue_send(struct control_item *item) {
+   push(&tx_head, &tx_tail, item); stats.tx_items++; stats.tx_bytes += item->capacity;
+   lx_shared_spin_unlock(&control_lock); wake_worker(); return NW_CONTROL_OK;
+ }
++/* While the driver starts its firmware again it has freed its tables and waits, and a wait runs the other work of this one thread.
++ * Requests and frames must not reach the driver then: they stay queued until `restarting` says no. */
++static bool (*restarting)(void);
++void nw_wifi_hold_while(bool (*check)(void)) { restarting = check; }
++bool nw_wifi_held(void) { return restarting && restarting(); }
+ static void flush_send(void) {
+   for (unsigned budget = 0; budget < 64; budget++) {
+     lx_shared_spin_lock(&control_lock);
+@@ -106,7 +111,8 @@ static void run_request(struct control_item *item) {
+   enqueue_send(reply);
+ }
+ static void control_run(struct work_struct *work) {
+-  (void)work; uint64_t start = lx_now_ns();
++  (void)work; if (bound && nw_wifi_held()) return;
++  uint64_t start = lx_now_ns();
+   for (unsigned budget = 0; budget < 16; budget++) {
+     lx_shared_spin_lock(&control_lock); struct control_item *item = pop(&rx_head, &rx_tail);
+     if (item) { stats.rx_items--; stats.rx_bytes -= item->capacity; }
+@@ -117,7 +123,7 @@ static void control_run(struct work_struct *work) {
+       if (dispatch.closed) dispatch.closed(dispatch.context, item->session);
+       lx_free(item->owner);
+     } else { run_request(item); release_message(item); }
+-    if (lx_now_ns() - start >= 2000000ULL) break;
++    if (lx_now_ns() - start >= 2000000ULL || (bound && nw_wifi_held())) break;
+   }
+   flush_send(); nw_wifi_control_poll();
+ }
+@@ -187,7 +193,7 @@ int nw_wifi_control_pending(void) {
+   lx_shared_spin_lock(&control_lock); int pending = rx_head != NULL || (tx_head && (tx_ready || !client || tx_head->session != client->session));
+   lx_shared_spin_unlock(&control_lock); return pending;
+ }
+-void nw_wifi_control_poll(void) { if (nw_wifi_control_pending()) queue_work(system_wq, &control_work); }
++void nw_wifi_control_poll(void) { if (nw_wifi_control_pending() && !(bound && nw_wifi_held())) queue_work(system_wq, &control_work); }
+ void nw_wifi_control_stats_get(struct nw_control_stats *out) {
+   lx_shared_spin_lock(&control_lock); *out = stats; out->active_session = client ? client->session : 0; lx_shared_spin_unlock(&control_lock);
+ }
+diff --git a/src/nw_mainline.c b/src/nw_mainline.c
+index 8292cbf..c76b87e 100644
+--- a/src/nw_mainline.c
++++ b/src/nw_mainline.c
+@@ -347,6 +347,45 @@ static void clear_connection(unsigned state) {
+   sta_high_throughput_until_ms = 0;
+   sta_bulk_throughput_until_ms = 0;
+ }
++/* Power saving of the radio. Three links lost within ten minutes of use turn it off until the next start: an access point that
++ * cannot serve a sleeping station must not cost the connection. A link lost right after a wake is the sleep's doing and not counted. */
++#define SAVING_LOST_MAX 3
++#define SAVING_LOST_MS 600000
++#define SAVING_WAKE_MS 15000
++static struct { bool wanted, applied, given_up; unsigned lost; int result; u64 since; } saving;
++int nw_cfg80211_set_power_save(int enabled);
++static void saving_link_lost(void) { /* boundary_lock held */
++  u64 now = lx_now_ms();
++  if (!saving.applied || saving.given_up) return;
++  if (wake_count && now - wakes[wake_count - 1].since < SAVING_WAKE_MS) return;
++  if (!saving.lost || now - saving.since > SAVING_LOST_MS) { saving.lost = 0; saving.since = now; }
++  if (++saving.lost >= SAVING_LOST_MAX) saving.given_up = true;
++}
++void nw_wifi_power_save(int enabled) {
++  lx_shared_spin_lock(&boundary_lock);
++  saving.wanted = enabled != 0; saving.given_up = false; saving.lost = 0; saving.result = 0;
++  lx_shared_spin_unlock(&boundary_lock);
++}
++/* 0 off, 1 on, 2 given up; lost: links lost in the present ten minutes; result: what the driver answered last. */
++int nw_wifi_power_save_state(unsigned *lost, int *result) {
++  lx_shared_spin_lock(&boundary_lock);
++  int state = saving.given_up ? 2 : saving.applied;
++  if (lost) *lost = saving.lost; if (result) *result = saving.result;
++  lx_shared_spin_unlock(&boundary_lock); return state;
++}
++static void saving_apply(void) { /* wireless worker */
++  lx_shared_spin_lock(&boundary_lock);
++  bool want = saving.wanted && !saving.given_up, change = want != saving.applied && !stopping && radio.enabled && !radio.pending;
++  bool lost = saving.given_up;
++  lx_shared_spin_unlock(&boundary_lock);
++  if (!change || !nw_cfg80211_primary()) return;
++  int result = nw_cfg80211_set_power_save(want);
++  lx_shared_spin_lock(&boundary_lock);
++  saving.result = result; saving.applied = want && !result;
++  if (want && result) saving.given_up = true; /* not asked again by itself */
++  lx_shared_spin_unlock(&boundary_lock);
++  lx_log(result ? 4 : 6, "wifi: power saving %s%s: %d", want ? "on" : "off", lost ? " after lost links" : "", result);
++}
+ static void promote_queued_scan_locked(void) {
+   if (queued_scan.operation != NW_CONTROL_SCAN_REQUEST || ui.operation ||
+       !radio.enabled || radio.pending || status.state >= NW_STA_AUTH) return;
+@@ -420,7 +459,7 @@ static void event(unsigned operation, int result, const struct nw_control_view *
+       lx_shared_spin_unlock(&boundary_lock); if (nw_events.connect_done) nw_events.connect_done(NW_RES_OK); return;
+     }
+     if (!result && status.state == NW_STA_UP) {
+-      clear_connection(NW_STA_IDLE); epoch++;
++      saving_link_lost(); clear_connection(NW_STA_IDLE); epoch++;
+       sync_p2p_coex_locked(); request_p2p_preempt_locked(NW_ROC_END_PREEMPT_ROAM);
+       lx_shared_spin_unlock(&boundary_lock);
+       if (nw_events.link_lost) nw_events.link_lost(WLAN_REASON_UNSPECIFIED);
+@@ -430,7 +469,7 @@ static void event(unsigned operation, int result, const struct nw_control_view *
+   case NW_CONTROL_SET_OPERSTATE:
+     if (link_enterprise && !link_authorized) break;
+     if (!result && status.state == NW_STA_UP) {
+-      clear_connection(NW_STA_IDLE); epoch++;
++      saving_link_lost(); clear_connection(NW_STA_IDLE); epoch++;
+       sync_p2p_coex_locked(); request_p2p_preempt_locked(NW_ROC_END_PREEMPT_ROAM);
+       lx_shared_spin_unlock(&boundary_lock);
+       if (nw_events.link_lost) nw_events.link_lost(WLAN_REASON_UNSPECIFIED);
+@@ -439,6 +478,7 @@ static void event(unsigned operation, int result, const struct nw_control_view *
+     break;
+   case NW_CONTROL_DISCONNECTED: {
+     bool notify = status.state == NW_STA_UP;
++    if (notify) saving_link_lost();
+     bool failed_join = join_waiting; join_waiting = false;
+     if ((notify || failed_join || status.state >= NW_STA_AUTH) && !ui.operation) {
+       memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_DISCONNECT_REQUEST;
+@@ -479,6 +519,7 @@ int nw_mainline_init(void) {
+   spin_lock_init(&boundary_lock); memset(&status, 0, sizeof(status)); stopping = false; teardown_active = false;
+   memzero_explicit(&ui, sizeof(ui)); memzero_explicit(&queued_scan, sizeof(queued_scan));
+   bss_count = rx_drops = 0; scan_ack_pending = false;
++  memset(&saving, 0, sizeof(saving));
+   memset(&radio, 0, sizeof(radio)); radio.enabled = true;
+   scan_waiting = false; active_scan_unscoped = false; scan_deadline = 0;
+   join_waiting = false; join_deadline = 0; wake_count = 0; lead_before = clock_lead(lx_now_ms());
+@@ -824,12 +865,14 @@ static void apply_tx_csum(struct sk_buff *packet, u32 csum_flags) {
+     }
+   }
+ }
++bool nw_wifi_held(void);
+ static void transmit(void) {
+   u64 started = lx_now_ns();
+   unsigned sent_this_batch = 0;
+   for (unsigned budget = 0; budget < 512; budget++) {
+     struct tx_slot item = { 0 };
+     bool have = false, allowed = false;
++    if (!stopping && nw_wifi_held()) break;
+     lx_shared_spin_lock(&boundary_lock);
+     if (tx_count && tx_ring) {
+       item = tx_ring[tx_head];
+@@ -875,9 +918,10 @@ void nw_mainline_run(void) {
+   bool timed_out = false;
+   enum nw_roc_end_reason roc_preempt = NW_ROC_END_NONE;
+   bool roc_active = false;
++  const bool held = nw_wifi_held();
+   /* Drain latched WMI scan completions before evaluating ROC preempt/timeout
+    * so already-completed HW ROCs never trigger a redundant cancel. */
+-  nw_awdl_bridge_drain_scan_events();
++  if (!held) nw_awdl_bridge_drain_scan_events();
+   lx_shared_spin_lock(&boundary_lock);
+   note_wake();
+   if (join_waiting && lx_now_ms() >= join_deadline) {
+@@ -887,13 +931,14 @@ void nw_mainline_run(void) {
+     clear_connection(NW_STA_IDLE); status.result = NW_RES_TIMEOUT; epoch++;
+   }
+   sync_p2p_coex_locked();
+-  roc_preempt = p2p_preempt_reason; p2p_preempt_reason = NW_ROC_END_NONE;
++  if (!held) { roc_preempt = p2p_preempt_reason; p2p_preempt_reason = NW_ROC_END_NONE; }
+   roc_active = p2p_roc.state != NW_ROC_IDLE;
+   lx_shared_spin_unlock(&boundary_lock);
++  if (timed_out && nw_events.connect_done) nw_events.connect_done(NW_RES_TIMEOUT);
++  if (held) return; /* the radio, a join, a scan and AWDL wait for the driver as well */
+   if (roc_preempt != NW_ROC_END_NONE) nw_roc_preempt(&p2p_roc, roc_preempt);
+   else if (roc_active) (void)nw_roc_tick(&p2p_roc, lx_now_ms());
+   nw_awdl_bridge_step();
+-  if (timed_out && nw_events.connect_done) nw_events.connect_done(NW_RES_TIMEOUT);
+   bool power_pending, power_enabled; unsigned power_revision;
+   lx_shared_spin_lock(&boundary_lock); power_pending = radio.pending; power_enabled = radio.enabled; power_revision = radio.revision; lx_shared_spin_unlock(&boundary_lock);
+   if (power_pending) {
+@@ -928,6 +973,7 @@ void nw_mainline_run(void) {
+     memzero_explicit(bytes, sizeof(bytes));
+   }
+   memzero_explicit(key, sizeof(key));
++  saving_apply();
+   struct net_device *scan_dev = nw_cfg80211_primary();
+   bool hw_scanning = scan_dev && scan_dev->ieee80211_ptr &&
+                      READ_ONCE(wiphy_to_rdev(scan_dev->ieee80211_ptr->wiphy)->scan_req) != NULL;
+@@ -1005,7 +1051,7 @@ void nw_mainline_poll(void) {
+    * through firmware/control waits; it never acquires the wiphy mutex.
+    * Only queue transmit_work for STA Ethernet TX — AWDL bridge events are
+    * drained by nw_mainline_run() and must not spin transmit_work inside lx_pump(). */
+-  if (nw_mainline_tx_pending() && !stopping) queue_work(system_bh_wq, &transmit_work);
++  if (nw_mainline_tx_pending() && !stopping && !nw_wifi_held()) queue_work(system_bh_wq, &transmit_work);
+ }
+ void nw_mainline_shutdown(void) {
+   lx_shared_spin_lock(&boundary_lock); stopping = true; teardown_active = false; join_waiting = false; active_scan_unscoped = false;
+@@ -1029,9 +1075,10 @@ void nw_mainline_shutdown(void) {
+ }
+ unsigned nw_mainline_next_wait_ms(unsigned maximum) {
+   lx_shared_spin_lock(&boundary_lock);
+-  if (p2p_preempt_reason != NW_ROC_END_NONE) { lx_shared_spin_unlock(&boundary_lock); return 0; }
++  if (p2p_preempt_reason != NW_ROC_END_NONE && !nw_wifi_held()) { lx_shared_spin_unlock(&boundary_lock); return 0; }
+   uint32_t wait = p2p_roc.state != NW_ROC_IDLE ? nw_roc_next_wait_ms(&p2p_roc, lx_now_ms()) : UINT32_MAX;
+   lx_shared_spin_unlock(&boundary_lock);
++  if (nw_wifi_held()) return maximum; /* AWDL does nothing until the driver has started its firmware again */
+   unsigned best = wait < maximum ? (unsigned)wait : maximum;
+   return nw_awdl_bridge_next_wait_ms(best);
+ }
+@@ -1041,6 +1088,6 @@ void nw_mainline_p2p_coex_get(struct nw_sta_coex_state *out) {
+   lx_shared_spin_lock(&boundary_lock); sync_p2p_coex_locked(); *out = p2p_coex; lx_shared_spin_unlock(&boundary_lock);
+ }
+ struct nw_roc_engine *nw_mainline_p2p_roc(void) { return &p2p_roc; }
+-int nw_mainline_pending(void) { return nw_mainline_tx_pending() || nw_awdl_bridge_pending(); }
++int nw_mainline_pending(void) { return nw_mainline_tx_pending() || (!nw_wifi_held() && nw_awdl_bridge_pending()); }
+ unsigned nw_rx_backlog(void) { return 0; } /* Input is delivered at the NAPI boundary, without another RX queue. */
+ unsigned nw_rx_dropped(void) { return rx_drops; }
+diff --git a/src/nw_wifi.c b/src/nw_wifi.c
+index 10ba493..58d46bb 100644
+--- a/src/nw_wifi.c
++++ b/src/nw_wifi.c
+@@ -17,6 +17,7 @@
+ #include "wmi.h"
+ #include "dp_cmn.h"
+ #include <linux/mhi.h>
++#include "mhi.h"
+ 
+ int ath12k_wifi7_pci_init(void);
+ void ath12k_wifi7_pci_exit(void);
+@@ -357,6 +358,20 @@ void nw_wifi_country_get(char cc[3]) {
+   lx_shared_spin_unlock(&g_diag_lock);
+ }
+ 
++/* From the firmware's crash until mac80211 has set the radio up again (ath12k_mac_op_reconfig_complete). In between ath12k frees its
++ * peer tables, rings and WMI and waits for the firmware (ath12k_core_reconfigure_on_crash). */
++void nw_wifi_hold_while(bool (*check)(void));
++static bool driver_restarting(void) {
++  if (!g_hw) return false;
++  struct ath12k_hw *ah = g_hw->priv;
++  return test_bit(ATH12K_FLAG_RECOVERY, &ath12k_ah_to_ar(ah, 0)->ab->dev_flags) ||
++         ah->state == ATH12K_HW_STATE_RESTARTING || ah->state == ATH12K_HW_STATE_RESTARTED;
++}
++/* How often the firmware was started again after a crash; restarting: one is under way. */
++unsigned nw_wifi_restarts(bool *restarting) {
++  *restarting = driver_restarting();
++  return g_hw ? READ_ONCE(ath12k_ah_to_ar(g_hw->priv, 0)->ab->stats.fw_crash_counter) : 0;
++}
+ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {
+   lx_plat = p; nw_board = b; ath12k_debug_mask = 0; /* Keep info/warnings and counters; skip HTT/WMI debug formatting in normal traffic. */
+   if (!g_diag_lock_init) { spin_lock_init(&g_diag_lock); g_diag_lock_init = true; }
+@@ -364,6 +379,7 @@ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {
+   nw_wifi_buffer_pool_configure(12 * 1024 * 1024);
+   lx_root_init(); lx_log_tap = log_tap; nw_qrtr_init();
+   int r = nw_mainline_init(); if (r) goto fail;
++  nw_wifi_hold_while(driver_restarting);
+   r = lx_init_cfg80211_init(); if (r) goto fail;
+   cfg_started = true;
+   r = lx_init_ieee80211_init(); if (r) goto fail;
+@@ -443,6 +459,12 @@ static void m3_leave(struct ath12k *ar) {
+   ath12k_hif_ce_irq_enable(ar->ab);
+   ath12k_hif_irq_enable(ar->ab);
+ }
++/* The firmware did not come out of M3: the chip lost its power, its link or its mind meanwhile. As the RDDM event of mhi.c does it: the
++ * driver takes the host interface down and starts the firmware again. The stock driver recovers the same way (cnss_pci_link_down). */
++static void m3_lost(struct ath12k_base *ab) {
++  set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
++  if (!test_and_set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags)) queue_work(ab->workqueue_aux, &ab->reset_work);
++}
+ static int m3_run(int enter) {
+   struct ath12k *ar = g_hw ? ath12k_ah_to_ar(g_hw->priv, 0) : NULL;
+   if (!ar) return -ENODEV;
+@@ -450,6 +472,11 @@ static int m3_run(int enter) {
+   if (!enter) {
+     if (mhi->dev_state != MHI_STATE_M3) return NW_M3_AWAKE;
+     m3_leave(ar);
++    if (test_bit(ATH12K_MHI_SUSPEND, &ath12k_pci_priv(ar->ab)->mhi_state)) {   /* cleared only by a resume that worked */
++      lx_log(4, "wifi: the firmware is gone after M3, starting it again");
++      m3_lost(ar->ab);
++      return -ENOLINK;
++    }
+     int r = m3_wow_wakeup(ar);
+     lx_log(6, "wifi: MHI M3 left, state %d, wakeup %d", mhi->dev_state, r);
+     return r ? r : NW_M3_AWAKE;
+diff --git a/tools/apply-ath12k-patches.py b/tools/apply-ath12k-patches.py
+index 67bb306..ceb8fa6 100644
+--- a/tools/apply-ath12k-patches.py
++++ b/tools/apply-ath12k-patches.py
+@@ -29,7 +29,8 @@ patches = [("ath12k-vht-rx-mcs.patch", ["dp_rx.c"]),
+            ("ath12k-awdl-mon-dot11-offset.patch", ["wifi7/dp_mon.c"]),
+            ("ath12k-awdl-hw-datapath.patch",
+             ["core.h", "dp.c", "dp_tx.c", "peer.c", "wifi7/dp_tx.c",
+-             "dp_rx.c", "wifi7/dp_rx.c", "wifi7/dp_mon.c", "wmi.c", "mac.c"])]
++             "dp_rx.c", "wifi7/dp_rx.c", "wifi7/dp_mon.c", "wmi.c", "mac.c"]),
++           ("ath12k-awdl-restart.patch", ["core.c", "mac.c", "mhi.c"])]
+ for name, targets in patches:
+     patch = root / "tools/patches" / name
+     inputs = {}
+diff --git a/tools/patches/ath12k-awdl-mgmt-rx-hook.patch b/tools/patches/ath12k-awdl-mgmt-rx-hook.patch
+index cdd45a5..c7db282 100644
+--- a/tools/patches/ath12k-awdl-mgmt-rx-hook.patch
++++ b/tools/patches/ath12k-awdl-mgmt-rx-hook.patch
+@@ -1,6 +1,6 @@
+ --- a/wmi.c
+ +++ b/wmi.c
+-@@ -7277,8 +7277,20 @@
++@@ -7277,10 +7277,22 @@
+  	ath12k_dbg(ab, ATH12K_DBG_MGMT,
+  		   "event mgmt rx freq %d band %d snr %d, rate_idx %d\n",
+  		   status->freq, status->band, status->signal,
+@@ -21,3 +21,5 @@
+  	ieee80211_rx_ni(ath12k_ar_to_hw(ar), skb);
+  
+  exit:
++ 	rcu_read_unlock();
++ }
+diff --git a/tools/patches/ath12k-awdl-restart.patch b/tools/patches/ath12k-awdl-restart.patch
+new file mode 100644
+index 0000000..c1719f2
+--- /dev/null
++++ b/tools/patches/ath12k-awdl-restart.patch
+@@ -0,0 +1,113 @@
++--- a/core.c
+++++ b/core.c
++@@ -1450,6 +1450,12 @@
++ 	spin_unlock_bh(&ar->data_lock);
++ 
++ 	idr_init(&ar->txmgmt_idr);
+++
+++	{
+++		extern void ath12k_awdl_forget(struct ath12k *ar);
+++
+++		ath12k_awdl_forget(ar);
+++	}
++ }
++ 
++ static void ath12k_core_pre_reconfigure_recovery(struct ath12k_base *ab)
++@@ -1633,6 +1639,7 @@
++ 	struct ath12k_base *ab = container_of(work, struct ath12k_base, restart_work);
++ 	struct ath12k_hw_group *ag = ab->ag;
++ 	struct ath12k_hw *ah;
+++	bool radio_off;
++ 	int ret, i;
++ 
++ 	ret = ath12k_core_reconfigure_on_crash(ab);
++@@ -1641,8 +1648,15 @@
++ 		return;
++ 	}
++ 
+++	/* With the radio off mac80211 has nothing to set up again, and
+++	 * ath12k_mac_op_reconfig_complete() would never end the reset.
+++	 */
+++	ah = ath12k_ag_to_ah(ag, 0);
+++	radio_off = test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) &&
+++		    ah && ah->state == ATH12K_HW_STATE_OFF;
+++
++ 	if (ab->is_reset) {
++-		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags)) {
+++		if (radio_off || !test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags)) {
++ 			atomic_dec(&ab->reset_count);
++ 			complete(&ab->reset_complete);
++ 			ab->is_reset = false;
++@@ -1659,6 +1673,8 @@
++ 
++ 		for (i = 0; i < ag->num_hw; i++) {
++ 			ah = ath12k_ag_to_ah(ag, i);
+++			if (radio_off)
+++				continue;
++ 			ieee80211_restart_hw(ah->hw);
++ 		}
++ 
++--- a/mac.c
+++++ b/mac.c
++@@ -15301,6 +15301,8 @@
++ 	memset(g_awdl_dp.self_mac, 0, sizeof(g_awdl_dp.self_mac));
++ }
++ 
+++static struct ieee80211_vif *ath12k_awdl_stale_vif;
+++
++ static int ath12k_awdl_dp_create_vdev_locked(struct ath12k *ar, const u8 self_mac[6])
++ {
++ 	struct ath12k_base *ab = ar->ab;
++@@ -15316,6 +15318,8 @@
++ 	if (!ab->free_vdev_map || ar->num_created_vdevs >= TARGET_NUM_VDEVS(ab))
++ 		return -EBUSY;
++ 
+++	kfree(ath12k_awdl_stale_vif);
+++	ath12k_awdl_stale_vif = NULL;
++ 	vif = kzalloc(sizeof(*vif) + sizeof(*ahvif), GFP_KERNEL);
++ 	if (!vif)
++ 		return -ENOMEM;
++@@ -15944,6 +15948,26 @@
++ 	return ret;
++ }
++ 
+++/* The firmware crashed and is started again. ath12k_core_halt() has given back the peers and unlinked the interfaces, and
+++ * ath12k_core_reconfigure_on_crash() hands out the interface numbers anew: what is remembered here must go without a word to the
+++ * firmware, or the next use would run on an interface number that then belongs to the station. */
+++void ath12k_awdl_forget(struct ath12k *ar)
+++{
+++	extern void nw_awdl_bridge_radio_restarted(void);
+++	struct ieee80211_vif *vif = g_awdl_dp.vif;
+++
+++	WRITE_ONCE(g_awdl_dp.ready, false);
+++	synchronize_rcu();
+++	memset(&g_awdl_dp, 0, sizeof(g_awdl_dp));
+++	g_awdl_dp.vdev_id = -1;
+++	/* A late completion can still name the interface: it is freed at the next crash or when a new one is made. */
+++	kfree(ath12k_awdl_stale_vif);
+++	ath12k_awdl_stale_vif = vif;
+++	ath12k_awdl_mon_vdev = -1;
+++	ath12k_awdl_mon_freq = 0;
+++	nw_awdl_bridge_radio_restarted();
+++}
+++
++ static void ath12k_awdl_dp_teardown(void *hw_ctx)
++ {
++ 	struct ath12k_base *ab = hw_ctx;
++--- a/mhi.c
+++++ b/mhi.c
++@@ -507,8 +507,13 @@
++ 	 */
++ 	if (is_suspend)
++ 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF_KEEP_DEV);
++-	else
+++	else {
+++		/* Firmware that was lost while suspended: the state check would
+++		 * refuse the power off, and the next power on with it.
+++		 */
+++		clear_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state);
++ 		ath12k_mhi_set_state(ab_pci, ATH12K_MHI_POWER_OFF);
+++	}
++ 
++ 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
++ }
+diff --git a/tools/patches/ath12k-dp-bank-profile-null.patch b/tools/patches/ath12k-dp-bank-profile-null.patch
+index 3c35b5f..41d4c20 100644
+--- a/tools/patches/ath12k-dp-bank-profile-null.patch
++++ b/tools/patches/ath12k-dp-bank-profile-null.patch
+@@ -11,7 +11,7 @@
+  	/* TODO: implement using idr kernel framework*/
+  	for (i = 0; i < dp->num_bank_profiles; i++) {
+  		if (dp->bank_profiles[i].is_configured &&
+-@@ -388,14 +392,24 @@
++@@ -388,15 +392,25 @@
+  void ath12k_dp_tx_put_bank_profile(struct ath12k_dp *dp, u8 bank_id)
+  {
+ +	if (!dp)
+@@ -37,3 +37,4 @@
+ +	dp->num_bank_profiles = 0;
+ +	spin_unlock_bh(&dp->tx_bank_lock);
+  }
++ 

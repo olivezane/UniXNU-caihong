@@ -12,6 +12,7 @@
 //   - eUSB2 HS PHY:   0x088e3000 + PM8550B repeater (SPMI SID 7, 0xfd00)
 //   - QMP USB3 PHY:   0x088e8000 (165-pair OPD2404 init table; orientation via PMIC GLINK altmode)
 //   - RPMh rails:     ldoi1 (880 mV), ldoi3 (1200 mV), ldog3 (880 mV), ldob15 (1800 mV), ldob5 (3104 mV), xo.lvl (3), SN2
+#include "PadSpmiOwner.h"
 #include "OriginalUsbXdciABI.h"
 #include "OriginalUsbXhciABI.h"
 #include "PadUsbPhyTables.h"
@@ -278,15 +279,11 @@ bool repeater(bool init, bool host) {
         if (cnfg.map) cnfg.map->release();
         return false;
     }
-    Spmi s = {core.va, cnfg.va, nullptr, nullptr, -1};
     const uint32_t count = core.va[0x4 / 4] & 0x7ffu;
-    for (uint32_t i = 0; i < count && i < 1024; ++i) {
-        const uint32_t map = core.va[(0x2000 + 4 * i) / 4];
-        if (((map >> 8) & 0xfffu) != 0x7fdu) continue; // PM8550B SID 7, 0xfd00
-        const int owner = static_cast<int>(cnfg.va[i] & 7u);
-        if (s.apid < 0 || owner == 0) s.apid = static_cast<int>(i);
-    }
-    bool ok = s.apid >= 0 &&
+    const PadSpmiChannel channel = padSpmiChannel(core.va + 0x2000 / 4, cnfg.va, count < 1024 ? count : 1024, 0x7fd); // PM8550B SID 7, 0xfd00
+    Spmi s = {core.va, cnfg.va, nullptr, nullptr, channel.apid};
+    if (channel.apid >= 0 && !channel.ours) IOLog("OPD2404 USB: the eUSB2 repeater (apid %d) belongs to another processor\n", channel.apid);
+    bool ok = channel.ours &&
               mapRegion(obs, 0xc440000, 0x20ULL * static_cast<uint32_t>(s.apid + 1)) &&
               mapRegion(chn, 0xc500000, 0x1000ULL * static_cast<uint32_t>(s.apid + 1));
     if (ok) {

@@ -65,6 +65,8 @@ extern "C" void opd2404_power_button_swallow(void) __attribute__((weak_import));
 extern "C" bool opd2404_ufs_park(void) __attribute__((weak_import));
 extern "C" bool opd2404_ufs_unpark(void) __attribute__((weak_import));
 extern "C" unsigned opd2404_ufs_park_report(char *, size_t) __attribute__((weak_import));
+extern "C" bool opd2404_wifi_link_powered(void) __attribute__((weak_import));
+extern "C" void opd2404_wifi_sleep(int sleeping) __attribute__((weak_import));
 
 namespace {
 
@@ -127,6 +129,7 @@ volatile uint32_t gButtonIrqs = 0;
 // deep-sleep: 0 off, 1 only with the storage link parked, 2 breezeczz's original, which leaves the link running
 unsigned gDeepSleepMode = 1U;
 volatile uint32_t gDeepRefused = 0;
+volatile uint32_t gDeepRefusedWifi = 0;   // of these, because the PCIe link to the Wi-Fi chip was still up
 uint32_t gPdcVer = 0;
 uint32_t gPdcEn0 = 0;
 
@@ -281,6 +284,7 @@ IOReturn sleepWakeInterest(void *, void *, natural_t message, IOService *, void 
         if (gDisplayWasAwake && &opd2404_display_sleep_request) {
             opd2404_display_sleep_request(true);
         }
+        if (&opd2404_wifi_sleep) opd2404_wifi_sleep(1);
         if (gButtonIrqRc == 0) (void)armcpu_spi_mask(kSpmiPeriphIntid, false);
         break;
     case kIOMessageSystemWillNotSleep:
@@ -294,6 +298,7 @@ IOReturn sleepWakeInterest(void *, void *, natural_t message, IOService *, void 
         if (gDisplayWasAwake && &opd2404_gop_asleep && opd2404_gop_asleep() && &opd2404_display_sleep_request) {
             opd2404_display_sleep_request(false);
         }
+        if (&opd2404_wifi_sleep) opd2404_wifi_sleep(0);
         break;
     case kIOMessageSystemWillPowerOn: {
         __atomic_store_n(&gSystemSleeping, 0U, __ATOMIC_RELEASE);
@@ -321,6 +326,7 @@ IOReturn sleepWakeInterest(void *, void *, natural_t message, IOService *, void 
             root->requestUserActive(root, src == kWakeHall ? "OPD2404 Hall Lid" :
                                          (src == kWakePower ? "OPD2404 Power Button" : "OPD2404 PlatformWake"));
         }
+        if (&opd2404_wifi_sleep) opd2404_wifi_sleep(0);     // last: the screen does not wait for it
         break;
     }
     default:
@@ -453,7 +459,14 @@ void initWorker(void *, wait_result_t)
 extern "C" bool opd2404_deep_sleep_ready(void)
 {
     if (gDeepSleepMode == 2U) return true;
-    if (gDeepSleepMode == 1U && &opd2404_ufs_park && opd2404_ufs_park()) return true;
+    // Without the main supply PCIe0 loses its state under a running Wi-Fi chip. The stock driver first suspends the chip's host interface (M3)
+    // and takes the link down (cnss2.ko cnss_pci_suspend_bus: cnss_pci_set_mhi_state, then cnss_set_pci_link). Here opd2404-wifi-sleep=3
+    // does that (PadWifiLinkSleep.inc, AirDrop build). Without it, or when it was refused, this stays the ordinary standby.
+    if (gDeepSleepMode == 1U && (!&opd2404_wifi_link_powered || opd2404_wifi_link_powered())) {
+        __atomic_fetch_add(&gDeepRefusedWifi, 1U, __ATOMIC_RELAXED);
+    } else if (gDeepSleepMode == 1U && &opd2404_ufs_park && opd2404_ufs_park()) {
+        return true;
+    }
     __atomic_fetch_add(&gDeepRefused, 1U, __ATOMIC_RELAXED);
     return false;
 }
@@ -530,7 +543,7 @@ extern "C" unsigned opd2404_sleep_report(char *out, size_t size)
         "rpmh_tcs=%d button_irq=%d/%u pdc=(ver=0x%x,en0=0x%x)\n"
         "  armcpu: phase=%u entries=%u asleep_ms=%llu last_intid=%u last_reason=%u "
         "spurious=%u masked=%u ticks=%u unarmed=%u cpu_off_fail=%u "
-        "deep=(mode=%u,cold=%u,warm=%u,refused=%u,rc=%d)\n"
+        "deep=(mode=%u,cold=%u,warm=%u,refused=%u,wifi=%u,rc=%d)\n"
         "  rpmh_sleep: aosd(cnt=%u,acc_ms=%llu) cxsd(cnt=%u,acc_ms=%llu)\n",
         __atomic_load_n(&gStage, __ATOMIC_ACQUIRE),
         __atomic_load_n(&gRegRc, __ATOMIC_ACQUIRE),
@@ -553,6 +566,7 @@ extern "C" unsigned opd2404_sleep_report(char *out, size_t size)
         (&armcpu_deep_sleep_cold ? __atomic_load_n(&armcpu_deep_sleep_cold, __ATOMIC_RELAXED) : 0U),
         (&armcpu_deep_sleep_warm ? __atomic_load_n(&armcpu_deep_sleep_warm, __ATOMIC_RELAXED) : 0U),
         __atomic_load_n(&gDeepRefused, __ATOMIC_RELAXED),
+        __atomic_load_n(&gDeepRefusedWifi, __ATOMIC_RELAXED),
         (&armcpu_deep_sleep_last_rc ? __atomic_load_n(&armcpu_deep_sleep_last_rc, __ATOMIC_RELAXED) : 0),
         aosdCnt, static_cast<unsigned long long>(aosdMs),
         cxsdCnt, static_cast<unsigned long long>(cxsdMs));

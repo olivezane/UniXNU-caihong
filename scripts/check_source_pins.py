@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare the source checkouts with configs/companion-pins.toml. Reads only; local patches on top of a pinned commit are allowed."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,9 @@ def problems(root):
         checkout = root / pin["path"]
         # Without its own .git, git would answer with the commit of this repository.
         if not (checkout / ".git").exists():
+            # "only_with" names the variable of an optional build that needs the checkout.
+            if "only_with" in pin and os.environ.get(pin["only_with"]) != "1":
+                continue
             yield f"{name}: {pin['path']} is missing; check out {pin['commit']} of https://github.com/{pin['repository']}"
             continue
         head = subprocess.check_output(["git", "-C", checkout, "rev-parse", "HEAD"], text=True).strip()

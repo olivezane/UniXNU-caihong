@@ -23,6 +23,15 @@ extern "C" volatile uint32_t native_ufs_extra_iova, native_ufs_extra_bytes;
 extern "C" int native_ufs_extra_fault(uint32_t *);
 extern "C" void native_wifi_logf(int, const char *, ...);
 extern "C" void sheng_wifi_net_start(const uint8_t *);
+#ifdef XNU_PAD_AWDL
+extern "C" void sheng_wifi_awdl_start(const uint8_t *);   // WifiAwdl.cpp: awdl0 for AirDrop, with awdl=1
+extern "C" int opd2404_wifi_link_suspend(void);           // PadWifiLinkSleep.inc: the PCIe link itself
+extern "C" int opd2404_wifi_link_resume(void);
+extern "C" int nw_wifi_m3_state(void);
+#else
+// The chip can be suspended for a sleep only with the newer module (patches/wifi/WifiNet-awdl.patch).
+extern "C" void opd2404_wifi_sleep(int) {}
+#endif
 extern "C" void sheng_wifi_wake(void);
 extern "C" void nwk_nw_wifi_rx_state(char *, int);
 extern "C" void nwk_nw_wifi_ring_state(char *, int);
@@ -159,7 +168,31 @@ unsigned waitForRadio(unsigned maxMs) {
     return thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT ? ms : 0;
 }
 
+// The registers of PCIe0 and of the chip behind it may be touched only while the link has power: an access without it ends in a panic.
+// The worker stops for a sleep (linkHold); everybody else asks here first.
+unsigned linkHold, linkHeld, linkDown, linkUsers;
+struct LinkUse {
+    const bool ok;
+    LinkUse() : ok((__atomic_add_fetch(&linkUsers, 1u, __ATOMIC_SEQ_CST), !__atomic_load_n(&linkDown, __ATOMIC_SEQ_CST))) {}
+    ~LinkUse() { __atomic_sub_fetch(&linkUsers, 1u, __ATOMIC_SEQ_CST); }
+};
+// In the worker, before it touches the chip: stays here while the link is down.
+void holdForLink() {
+    for (;;) {
+        __atomic_store_n(&linkHeld, 0u, __ATOMIC_SEQ_CST);
+        if (!__atomic_load_n(&linkHold, __ATOMIC_SEQ_CST)) return;
+        __atomic_store_n(&linkHeld, 1u, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&linkHold, __ATOMIC_SEQ_CST)) {
+            if (assert_wait_timeout(event_t(&linkHold), THREAD_UNINT, 1000, NSEC_PER_MSEC) != THREAD_WAITING) continue;
+            if (!__atomic_load_n(&linkHold, __ATOMIC_SEQ_CST)) clear_wait(current_thread(), THREAD_AWAKENED);
+            else thread_block(THREAD_CONTINUE_NULL);
+        }
+    }
+}
+
 void msiIrq(void *) {
+    const LinkUse link;
+    if (!link.ok) return;       // the line is masked by then; masking it here again could come after the wake
     if (!gMsiDbi) {
         if (armcpu_spi_mask) armcpu_spi_mask(32u + kMsiSpi, true);
         return;
@@ -295,7 +328,7 @@ static unsigned formatWifiReport(char *text, size_t room, bool consumeLogs, unsi
     if (stage >= 4) nw_wifi_status_get(&station);
     if (stage >= 4) nw_wifi_control_stats_get(&control);
     uint32_t fault[10]{}, ee = 0, bhi = 0;
-    if (stage >= 3) {
+    if (const LinkUse link; stage >= 3 && link.ok) {
         native_ufs_extra_fault(fault);
         ee = bootRegs[(bhiOffset + 0x28) / 4];
         bhi = bootRegs[(bhiOffset + 0x2c) / 4];
@@ -378,6 +411,48 @@ static unsigned formatWifiReport(char *text, size_t room, bool consumeLogs, unsi
     }
     return used;
 }
+#ifdef XNU_PAD_AWDL
+static void releaseLink() {
+    __atomic_store_n(&linkHold, 0u, __ATOMIC_SEQ_CST);
+    thread_wakeup(event_t(&linkHold));
+    sheng_wifi_wake();
+}
+static void lightLink() {
+    __atomic_store_n(&linkDown, 0u, __ATOMIC_SEQ_CST);
+    msiProgramAndAttach();      // the controller forgot where the interrupts go
+    if (gMsiLineAttached && !gMsiStorm && armcpu_spi_mask) armcpu_spi_mask(32u + kMsiSpi, false);
+}
+// For opd2404_wifi_sleep, with the chip in M3. 0: the link is down and the worker stands still. Otherwise everything runs on.
+extern "C" int opd2404_wifi_link_sleep(void) {
+    if (__atomic_load_n(&runtimeStage, __ATOMIC_ACQUIRE) < 4) return -ENODEV;
+    if (__atomic_load_n(&linkDown, __ATOMIC_SEQ_CST)) return 0;
+    __atomic_store_n(&linkHold, 1u, __ATOMIC_SEQ_CST);
+    sheng_wifi_wake();
+    for (unsigned ms = 0; ms < 2000 && !__atomic_load_n(&linkHeld, __ATOMIC_SEQ_CST); ms += 5) IOSleep(5);
+    if (!__atomic_load_n(&linkHeld, __ATOMIC_SEQ_CST)) { releaseLink(); return -EBUSY; }
+    if (nw_wifi_m3_state() != NW_M3_SUSPENDED) { releaseLink(); return -EAGAIN; }     // it left M3 before the worker stopped
+    if (gMsiDbi) {
+        gMsiDbi[kMsiEnable0 / 4] = 0u;
+        gMsiDbi[kMsiMask0 / 4] = 0xffffffffu;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    if (gMsiLineAttached && armcpu_spi_mask) armcpu_spi_mask(32u + kMsiSpi, true);
+    __atomic_store_n(&linkDown, 1u, __ATOMIC_SEQ_CST);
+    unsigned ms = 0;
+    for (; ms < 1000 && __atomic_load_n(&linkUsers, __ATOMIC_SEQ_CST); ++ms) IOSleep(1);
+    const int error = ms < 1000 ? opd2404_wifi_link_suspend() : -EBUSY;
+    if (error) { lightLink(); releaseLink(); }
+    return error;
+}
+// 0: the chip is as before the sleep. 1: it was restarted and has no firmware. Negative: still no link, and nobody touches it.
+extern "C" int opd2404_wifi_link_wake(void) {
+    if (!__atomic_load_n(&linkDown, __ATOMIC_SEQ_CST)) return 0;
+    const int result = opd2404_wifi_link_resume();
+    if (result < 0) return result;
+    lightLink(); releaseLink();
+    return result;
+}
+#endif
 extern "C" unsigned opd2404_wifi_report(char *text, size_t room) {
     return formatWifiReport(text, room, true, 0);
 }
@@ -508,6 +583,9 @@ extern "C" void opd2404_wifi_start() {
             if (nw_wifi_stats.stage >= 4) {
                 nw_wifi_status st{}; nw_wifi_status_get(&st);
                 sheng_wifi_net_start(st.mac);
+#ifdef XNU_PAD_AWDL
+                sheng_wifi_awdl_start(st.mac);
+#endif
                 nw_wifi_scan(nullptr, 0);
                 published = true;
                 IOLog("OPD2404 ath12k: published on attempt %u (%llu ms) mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -561,6 +639,7 @@ extern "C" void opd2404_wifi_start() {
     nw_wifi_power_save(powerSave != 0);
     msiProgramAndAttach();
     for (;;) {
+        holdForLink();
         maybeActivateMsiMode();
         const int busy = nw_wifi_step();
         if (published) {

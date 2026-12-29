@@ -7,6 +7,29 @@
 #endif
 static constexpr unsigned padWifiIova = 0x98000000, padWifiArenaSize = 128u << 20;
 
+static bool padWifiSidTable(PadWifiPower &s, uintptr_t parf)
+{
+    // Qualcomm PARF BDF-to-SID table. CRC-8/ATM over the two PCI requester
+    // bytes selects the entry. Root 00:00.0 has offset zero; 01:00.0 is +1.
+    uint8_t hash = 0;
+    for (unsigned byte = 0; byte < 2; ++byte) {
+        hash ^= byte == 0 ? 1u : 0u;
+        for (unsigned bit = 0; bit < 8; ++bit) hash = (hash << 1) ^ ((hash & 0x80) ? 7 : 0);
+    }
+    const unsigned entry = 0x2000 + 4u * hash;
+    constexpr uint32_t sid = (0x100u << 16) | (1u << 8);
+    // PCIe0's FDT lists only this root and the radio. The vendor RC driver
+    // initializes its whole private hash table on each cold enumeration.
+    padWifiBits(parf, 0x2c00, 1, 0);
+    for (unsigned i = 0; i < 256; ++i) write32(parf, 0x2000 + 4 * i, 0);
+    __asm__ volatile("dsb sy" ::: "memory");
+    write32(parf, entry, sid);
+    __asm__ volatile("dsb sy" ::: "memory");
+    s.sidRoot = read32(parf, 0x2000); s.sidRadio = read32(parf, entry);
+    s.sidConfig = read32(parf, 0x2c00);
+    return !s.sidRoot && s.sidRadio == sid && !(s.sidConfig & 1);
+}
+
 static bool padWifiDmaDomain(PadWifiPower &s, uintptr_t cfg, uintptr_t parf)
 {
 #ifdef XNU_PAD_IRIS33
@@ -109,25 +132,7 @@ static bool padWifiDmaDomain(PadWifiPower &s, uintptr_t cfg, uintptr_t parf)
         native_ufs_extra_stream = 0x80000000u | plan.slot | (plan.bank << 16);
         s.step = 17;
     }
-    // Qualcomm PARF BDF-to-SID table. CRC-8/ATM over the two PCI requester
-    // bytes selects the entry. Root 00:00.0 has offset zero; 01:00.0 is +1.
-    uint8_t hash = 0;
-    for (unsigned byte = 0; byte < 2; ++byte) {
-        hash ^= byte == 0 ? 1u : 0u;
-        for (unsigned bit = 0; bit < 8; ++bit) hash = (hash << 1) ^ ((hash & 0x80) ? 7 : 0);
-    }
-    const unsigned entry = 0x2000 + 4u * hash;
-    constexpr uint32_t sid = (0x100u << 16) | (1u << 8);
-    // PCIe0's FDT lists only this root and the radio. The vendor RC driver
-    // initializes its whole private hash table on each cold enumeration.
-    padWifiBits(parf, 0x2c00, 1, 0);
-    for (unsigned i = 0; i < 256; ++i) write32(parf, 0x2000 + 4 * i, 0);
-    __asm__ volatile("dsb sy" ::: "memory");
-    write32(parf, entry, sid);
-    __asm__ volatile("dsb sy" ::: "memory");
-    s.sidRoot = read32(parf, 0x2000); s.sidRadio = read32(parf, entry);
-    s.sidConfig = read32(parf, 0x2c00);
-    if (s.sidRoot || s.sidRadio != sid || (s.sidConfig & 1)) return false;
+    if (!padWifiSidTable(s, parf)) return false;
     s.step = 18;
     return true;
 }

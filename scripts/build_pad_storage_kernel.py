@@ -34,6 +34,7 @@ def main():
     variants.add_argument("--a750-scoped-imports", action="store_true", help="Build the matching sheng GPU driver for scoped host imports")
     variants.add_argument("--a750-batch-retire", action="store_true", help="Acquire imported buffers once for a group of completed jobs in the same GPU VM")
     variants.add_argument("--a750-upstream", type=Path, default=None, help="Build using a synced upstream Adreno740 checkout directory")
+    parser.add_argument("--awdl", action="store_true", help="AirDrop: the newer Wi-Fi module with software AWDL; also needs the boot argument awdl=1")
     parser.add_argument("--wifi-stack", action="store_true", help="Link the sheng ath12k runtime for the OPD2404 endpoint")
     parser.add_argument("--bluetooth", action="store_true", help="Link the caihong WCN7850 HCI UART and stock firmware")
     parser.add_argument("--iris33", action="store_true", help="Include the SM8650 video firmware transport")
@@ -190,6 +191,9 @@ def main():
     os.environ["UNIXNU_PAD_A750_GMU_FIRMWARE"] = "1" if gmu_firmware else "0"
     os.environ["UNIXNU_PAD_A750_CLIENT_VM"] = "1" if client_vm else "0"
     os.environ["UNIXNU_PAD_A750_GRAPHICS"] = "1" if opts.a750_graphics else "0"
+    if opts.awdl and not opts.wifi_stack:
+        parser.error("--awdl requires --wifi-stack")
+    os.environ["UNIXNU_PAD_AWDL"] = "1" if opts.awdl else "0"
     if opts.wifi_stack and not (opts.direct_ufs and opts.gop_display):
         parser.error("--wifi-stack requires direct UFS and the macOS display/network composition")
     os.environ["UNIXNU_PAD_WIFI_STACK"] = "1" if opts.wifi_stack else "0"

@@ -13,6 +13,13 @@ repository = "UniXNU/UniXNU-sheng"
 commit = "cf36bb5d5086fda3b2e82a2c1682475118b3e7b0"
 path = "sources/UniXNU-sheng"
 
+# Only for the AirDrop build (UNIXNU_PAD_AWDL=1): its submodule drivers/Ath12kWifi and package/WifiAwdl*.
+[companion.unixnu-sheng-awdl]
+repository = "UniXNU/UniXNU-sheng"
+commit = "358df514adf25918951b6391954964776d215315"
+path = "sources/UniXNU-sheng-awdl"
+only_with = "UNIXNU_PAD_AWDL"
+
 # The same commit as REVISION in scripts/prepare_pad_firmware.py.
 [companion.uefi]
 repository = "Project-Silicium/Mu-Silicium"

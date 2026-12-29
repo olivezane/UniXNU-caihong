@@ -6,10 +6,11 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parents[1]
-sheng = root / "sources/UniXNU-sheng"
-module = sheng / "drivers/Ath12kWifi"
+sys.path.insert(0, str(root / "scripts"))
+# UNIXNU_PAD_AWDL=1: the newer module with software AWDL (patches/wifi/module-awdl).
+from pad_wifi_module import AWDL, MODULE as module, OUTPUT, SHENG as sheng, stage
 recipe = sheng / "scripts/build-ath12k-wifi.py"
-output = root / "out/wifi-wcn7850/objects"
+output = OUTPUT / "objects"
 prefix = root / ".cache/pad-toolchain"
 llvm = Path("/usr/bin")
 compiler = prefix / "CommandLineTools/usr/bin/clang"
@@ -20,9 +21,12 @@ def rev(repo, spec):
 if rev(module, "HEAD") != rev(sheng, "HEAD:drivers/Ath12kWifi"):
     raise SystemExit("Ath12kWifi does not match the sheng revision")
 # 802.1X (patches/wifi/module): macOS logs in, wpa_supplicant does the key handshake.
-sys.path.insert(0, str(root / "scripts"))
-from pad_wifi_module import stage
-patched = stage(root / "out/wifi-wcn7850/module")
+patched = stage(OUTPUT / "module")
+if AWDL:
+    # Its patches also change how the source tree is laid out, so the copy is the module that is compiled.
+    module = patched
+    for tool in ("fetch-sources.sh", "prepare.sh"):
+        subprocess.run(["bash", module / "tools" / tool], check=True, stdout=subprocess.DEVNULL)
 control_path = Path("src/nw_cfg80211_control.c")
 endpoint_path = Path("src/nw_control.c")
 runtime_path = Path("shim/src/lx_rt.c")
@@ -108,10 +112,16 @@ new_reg_block = """\tif (supported_bands & WMI_HOST_WLAN_2GHZ_CAP) {
 \t\t\t\tath12k_mac_update_freq_range(ar, freq_low, freq_high);
 \t\t}
 \t}"""
-if reg_source.count(old_reg_block) != 1:
-    raise SystemExit("Review ath12k reg.c 5 GHz freq_range block")
 board_reg = output / "opd2404" / reg_path.name
-board_reg.write_text(reg_source.replace(old_reg_block, new_reg_block))
+if AWDL:
+    # Corrected there by ath12k-reg-ranges-per-radio.patch.
+    if reg_source.count("cap.band[NL80211_BAND_5GHZ].phy_id") != 1:
+        raise SystemExit("Review ath12k reg.c 5 GHz freq_range block")
+    board_reg.write_text(reg_source)
+else:
+    if reg_source.count(old_reg_block) != 1:
+        raise SystemExit("Review ath12k reg.c 5 GHz freq_range block")
+    board_reg.write_text(reg_source.replace(old_reg_block, new_reg_block))
 
 mac_path = Path("out/ath12k-src/mac.c")
 mac_source = (module / mac_path).read_text()
@@ -159,6 +169,9 @@ new_dp_peer_find = """\tif (peer_id >= ATH12K_DP_PEER_ID_INVALID)
 \t\treturn NULL;
 
 \treturn rcu_dereference(dp_pdev->dp_hw->dp_peers[index]);"""
+if AWDL:
+    # ath12k-dp-peer-id-zero.patch accepts peer_id 0 already; only the bound of the table is added.
+    old_dp_peer_find = old_dp_peer_find.replace("!peer_id || ", "")
 if dp_peer_source.count(old_dp_peer_find) != 1:
     raise SystemExit("Review ath12k dp_peer.c peer_id == 0 lookup check")
 board_dp_peer = output / "opd2404" / dp_peer_path.name

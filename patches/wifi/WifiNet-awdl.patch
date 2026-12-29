@@ -1,0 +1,131 @@
+For the newer module (UNIXNU_PAD_AWDL=1), on top of WifiNet.patch: the two requests AirDrop needs from en0, and the radio around a sleep. From UniXNU-sheng 358df51 (BSD-2-Clause-Patent).
+--- a/package/WifiNet.cpp
++++ b/package/WifiNet.cpp
+@@ -39,7 +39,7 @@
+ #include "WifiScan.h"
+ #include "WifiScanResult.h"
+ #include "WifiScanPolicy.h"
+-static_assert(SHENG_WIFI_SCAN_FREQUENCIES == NW_WIFI_SCAN_FREQUENCIES_MAX, "the frequencies a scan request carries");
++static_assert(SHENG_WIFI_SCAN_FREQUENCIES <= NW_WIFI_SCAN_FREQUENCIES_MAX, "the frequencies a scan request carries");
+ 
+ #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ // macOS: en0 is ShengEthernet (an IOEthernetController of the original IONetworkingFamily, ShengEthernet.cpp), which carries this
+@@ -65,6 +65,8 @@
+ #endif
+ extern "C" void native_wifi_logf(int level, const char *fmt, ...);
+ extern "C" int sheng_wifi_file(const char *name, const uint8_t **data, size_t *size);
++extern "C" unsigned nw_wifi_restarts(bool *restarting);
++extern "C" void sheng_wifi_awdl_radio_power(int on);   // WifiAwdl.cpp: awdl0 stops and starts with the radio
+ extern "C" void sheng_wifi_wake(void);   // WifiProbe.cpp: the WiFi thread sends the queued frame now
+ 
+ #define SIOCSA80211 0x802869c8UL   // _IOW('i', 200, struct apple80211req)
+@@ -93,7 +95,7 @@
+   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
+   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
+   kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
+-  kAbortScan = 382,
++  kAbortScan = 382, kVirtualIfState = 503,
+ };
+ // The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
+ // for the scan-done event.
+@@ -329,6 +331,70 @@
+   log(6, "wifi-net: the radio is back, the daemon may join");
+   post_driver_available(false); post_driver_available(true);
+ }
++// Before the system sleeps and after it woke (PadSleep.cpp), only with opd2404-wifi-sleep=1 to 3: the network is left and the radio turned
++// off. 2 also puts the chip's host link into M3, as the stock driver does first when it suspends (cnss2.ko cnss_pci_suspend_bus). gPower
++// stays, so the daemon joins again afterwards. From UniXNU-sheng 358df51 (sheng_wifi_sleep_radio).
++// 3 then takes the PCIe link down (cnss_set_pci_link) and trains it again before the chip is woken.
++extern "C" int opd2404_wifi_link_sleep(void);       // PadWifiRuntime.cpp
++extern "C" int opd2404_wifi_link_wake(void);
++static bool gSleepRadioOff, gSleepM3, gSleepLink;
++extern "C" void opd2404_wifi_sleep(int sleeping) {
++  static int level = -1;
++  if (level < 0) { uint32_t mode = 0; PE_parse_boot_argn("opd2404-wifi-sleep", &mode, sizeof mode); level = mode <= 3 ? static_cast<int>(mode) : 0; }
++  if (!level) return;
++  const auto wait = [](unsigned limit, bool leaving) -> int {
++    int state = NW_M3_BUSY;
++    for (unsigned ms = 0; ms < limit; ms += 10) {
++      state = nw_wifi_m3_state();
++      if (state != NW_M3_BUSY && !(leaving && state == NW_M3_SUSPENDED)) break;
++      sheng_wifi_wake(); IOSleep(10);
++    }
++    return state;
++  };
++  if (sleeping) {
++    bool restarting = false; (void)nw_wifi_restarts(&restarting);
++    if (gSleepRadioOff || !gPower || restarting) return;
++    log(6, "wifi-net: power off for sleep");
++    disconnect_user(); nw_wifi_power(0); sheng_wifi_awdl_radio_power(0); sheng_wifi_wake();
++    gSleepRadioOff = true; gSleepM3 = false;
++    if (level < 2) return;
++    unsigned ms = 0;
++    for (; ms < 2000 && nw_wifi_teardown_pending(); ms += 10) { sheng_wifi_wake(); IOSleep(10); }
++    if (ms >= 2000) { log(4, "wifi-net: power off for sleep did not finish, the chip stays awake"); return; }
++    nw_wifi_m3_request(1);
++    const int state = wait(8000, false);
++    gSleepM3 = state == NW_M3_SUSPENDED || state == NW_M3_BUSY;
++    log(6, "wifi-net: power: chip for sleep %d (1: suspended)", state);
++    if (level == 3 && state == NW_M3_SUSPENDED) {
++      const int link = opd2404_wifi_link_sleep();
++      gSleepLink = !link;
++      log(link ? 4 : 6, "wifi-net: power: link for sleep %d (0: down)", link);
++    }
++    return;
++  }
++  if (!gSleepRadioOff) return;
++  if (gSleepLink) {
++    const int link = opd2404_wifi_link_wake();
++    log(link ? 3 : 6, "wifi-net: power: link after sleep %d (0: up, 1: chip restarted, below 0: none, next try after the next sleep)", link);
++    if (link < 0) return;
++    gSleepLink = false;
++  }
++  gSleepRadioOff = false;
++  if (gSleepM3) {
++    nw_wifi_m3_request(0);
++    log(6, "wifi-net: power: chip after sleep %d (0: awake)", wait(8000, true));
++  }
++  gSleepM3 = false;
++  if (!gPower) return;
++  nw_wifi_power(1); sheng_wifi_awdl_radio_power(1); sheng_wifi_wake();
++  // The daemon is told to join once the radio is on.
++  for (unsigned ms = 0; ms < 3000; ms += 10) {
++    nw_wifi_status st; nw_wifi_status_get(&st);
++    if (st.state != NW_STA_OFF) break;
++    IOSleep(10);
++  }
++  opd2404_wifi_radio_restarted();
++}
+ extern "C" void opd2404_wifi_notify_link_lost(int reason) {
+   if (!gPower || gLinkSuppressed) return;
+   on_link_lost(reason);
+@@ -544,7 +610,8 @@
+ }
+ int flat_read(void *context, size_t offset, void *destination, size_t length) { memcpy(destination, static_cast<uint8_t *>(context) + offset, length); return 0; }
+ void on_rx(const uint8_t *eth, size_t length) { on_rx_packet(const_cast<uint8_t *>(eth), length, flat_read); }
+-const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update };
++const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update,
++                                 nullptr };   // rx_packet_ex: the checksums of received frames stay unchecked, as before
+ 
+ // ---- the interface ----
+ int mbuf_read(void *context, size_t offset, void *destination, size_t length) { return mbuf_copydata(static_cast<mbuf_t>(context), offset, length, destination); }
+@@ -693,7 +760,7 @@
+   uint32_t *w = reinterpret_cast<uint32_t *>(out.raw);
+   if (set) {
+     switch (type) {
+-    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; gUserJoin = true; gPower = in[2] != 0; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0); post_driver_available(true); return 0; }
++    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; gUserJoin = true; const bool next = in[2] != 0, changed = next != gPower; gPower = next; log(6, "wifi-net: power set %u", in[2]); if (!gPower) disconnect_user(); nw_wifi_power(gPower); if (changed) sheng_wifi_awdl_radio_power(gPower ? 1 : 0); sheng_wifi_wake(); post_event(kEvPowerChanged, nullptr, 0); post_driver_available(true); return 0; }
+     case kScanReq: case kScanReqMultiple: {
+       if (!gPower) return ENETDOWN;
+       if (gLinkSuppressed) {
+@@ -801,6 +868,10 @@
+       memset_s(&k, sizeof k, 0, sizeof k);
+       if (!error) sheng_wifi_wake();
+       return error; }
++    case kVirtualIfState: {   // wifip2pd when awdl0 comes and goes: {active, type, channel}, 20 bytes. The module follows awdl0 itself.
++      uint32_t state[5];
++      if (rq.req_len != sizeof state || !rq.req_data) return EINVAL;
++      return copy_in(rq, state, sizeof state) ? EFAULT : 0; }
+     case kAbortScan: return 0;   // accepted; a running scan still runs to its end (seconds) and reports it
+     default: return EOPNOTSUPP;
+     }

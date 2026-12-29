@@ -1,0 +1,580 @@
+Tests of the changes above; only for the test copy of the module.
+diff --git a/shim/include/lx.h b/shim/include/lx.h
+index 16f94d1..5c03f60 100644
+--- a/shim/include/lx.h
++++ b/shim/include/lx.h
+@@ -24,7 +24,11 @@ typedef int8_t s8; typedef int16_t s16; typedef int32_t s32; typedef int64_t s64
+ typedef u16 __le16; typedef u32 __le32; typedef u64 __le64; typedef u16 __be16; typedef u32 __be32;
+ typedef u64 dma_addr_t; typedef u64 phys_addr_t; typedef long ssize_t_lx;
+ typedef long ssize_t;
+-typedef unsigned int gfp_t; typedef long long loff_t;
++typedef unsigned int gfp_t;
++#ifndef __linux__
++typedef long long loff_t;
++#endif
++
+ #define __bitwise
+ #define __iomem
+ #define __user
+diff --git a/tests/control_endpoint_test.c b/tests/control_endpoint_test.c
+index eb5b458..9fc239e 100644
+--- a/tests/control_endpoint_test.c
++++ b/tests/control_endpoint_test.c
+@@ -49,9 +49,13 @@ static int send_message(void *context, uint64_t id, const void *bytes, size_t le
+ static void wake(void *context) { (void)context; __atomic_fetch_add(&wakes, 1u, __ATOMIC_RELAXED); }
+ static void owner_opened(void *context, uint64_t id) { (void)context; assert(!socket_callback && id == session); opened++; }
+ static void owner_closed(void *context, uint64_t id) { (void)context; assert(!socket_callback && id); closed++; }
++void nw_wifi_hold_while(bool (*check)(void));
++static bool holding, hold_in_request;
++static bool is_holding(void) { return holding; }
+ static int request(void *context, uint64_t id, const struct nw_control_view *view, struct nw_control_builder *reply) {
+   (void)context; assert(!socket_callback && !in_dispatch && id == session); in_dispatch = true; dispatched++;
+   lx_delay_ms(1); /* A wait must not reenter the control dispatcher. */
++  if (hold_in_request) { hold_in_request = false; holding = true; }
+   nw_control_reply_state(reply, 7, NW_CONTROL_OK);
+   int status = NW_CONTROL_OK;
+   if (view->header.operation == NW_CONTROL_SET_KEY) {
+@@ -81,6 +85,7 @@ static void *producer(void *context) {
+ }
+ int main(void) {
+   lx_plat = &platform; lx_irq_polling(0);
++  nw_wifi_hold_while(is_holding);
+   struct nw_control_transport transport = { .send = send_message, .wake = wake };
+   struct nw_control_dispatch dispatch = { .opened = owner_opened, .closed = owner_closed, .request = request };
+   assert(nw_wifi_control_attach(&session) == NW_CONTROL_NOT_READY);
+@@ -103,6 +108,13 @@ int main(void) {
+   struct nw_control_stats stats; nw_wifi_control_stats_get(&stats); assert(stats.tx_items == 1 && stats.send_retries == 1);
+   unsigned before = sent; blocked = false; nw_wifi_control_writable(session); drain(); assert(sent == before + 1);
+   wake_in_send = true; assert(!nw_wifi_control_receive(session, length, copy_message, bytes)); drain(); assert(sent == before + 2);
++  /* While the driver starts its firmware again a request waits, whatever pumps; afterwards it runs. */
++  before = dispatched; holding = true; assert(!nw_wifi_control_receive(session, length, copy_message, bytes));
++  for (unsigned i = 0; i < 5; i++) { nw_wifi_control_poll(); lx_pump(); lx_delay_ms(1); }
++  assert(dispatched == before && nw_wifi_control_pending());
++  hold_in_request = true; holding = false; assert(!nw_wifi_control_receive(session, length, copy_message, bytes));
++  nw_wifi_control_poll(); lx_pump(); assert(dispatched == before + 1 && holding); /* the firmware is lost during a request: the next one waits */
++  holding = false; drain(); assert(dispatched == before + 2 && !nw_wifi_control_pending());
+   nw_wifi_control_detach(session); drain(); assert(closed == 1);
+   uint64_t previous = session; assert(!nw_wifi_control_attach(&session) && session != previous);
+   assert(nw_wifi_control_receive(previous, length, copy_message, bytes) == NW_CONTROL_NOT_READY);
+diff --git a/tests/linux_host.h b/tests/linux_host.h
+new file mode 100644
+index 0000000..c44663a
+--- /dev/null
++++ b/tests/linux_host.h
+@@ -0,0 +1,8 @@
++#pragma once
++#include <sys/types.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <errno.h>
++#include "/usr/include/asm-generic/errno-base.h"
++#include "/usr/include/asm-generic/errno.h"
+diff --git a/tests/mainline_runtime_test.c b/tests/mainline_runtime_test.c
+index 1d0617a..cada847 100644
+--- a/tests/mainline_runtime_test.c
++++ b/tests/mainline_runtime_test.c
+@@ -12,6 +12,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include "../src/nw_mainline.c"
++#include "mac80211/ieee80211_i.h"
+ int backtrace(void **, int);
+ void backtrace_symbols_fd(void *const *, int, int);
+ struct nw_wifi_stats nw_wifi_stats;
+@@ -71,11 +72,23 @@ static const struct lx_platform platform = { .now_ms = now, .sleep_ms = sleep_ms
+   .dma_free = dma_release, .fw_get = firmware, .preempt_disable = disable_preemption, .preempt_enable = enable_preemption,
+   .boottime_ns = boot_ns };
+ void nw_wifi_hw_ready(struct ieee80211_hw *hw) { assert(hw == expected_hw); ready_count++; }
++/* The last message of each operation, for the login test. */
++static struct { u8 bytes[2048]; size_t length; unsigned count; } sent[NW_CONTROL_EVENT_MAX];
++static struct nw_control_header last_reply;
++static void note_sent(const void *bytes, size_t length, const struct nw_control_view *view) {
++  if (view->header.kind == NW_CONTROL_REPLY) { last_reply = view->header; return; }
++  unsigned operation = view->header.operation; assert(operation < NW_CONTROL_EVENT_MAX);
++  sent[operation].count++;
++  if (length <= sizeof(sent[0].bytes)) { memcpy(sent[operation].bytes, bytes, length); sent[operation].length = length; }
++}
++static u8 air[2048]; static size_t air_length; static unsigned air_frames; /* the last frame on the air */
++static bool login_air; /* frames of the login test go through to the radio */
+ static int transport_send(void *context, uint64_t owner, const void *bytes, size_t length) {
+   (void)context; (void)owner; struct nw_control_view view; assert(!nw_control_decode(bytes, length, &view));
+   if (view.header.operation == NW_CONTROL_WIRELESS_EVENT) {
+     assert(length <= sizeof(last_wireless)); memcpy(last_wireless, bytes, length); last_wireless_length = length; wireless_events++;
+   }
++  note_sent(bytes, length, &view);
+   if (view.header.operation == NW_CONTROL_SCAN_REQUEST) {
+     assert(length <= sizeof(last_scan_request)); memcpy(last_scan_request, bytes, length); last_scan_request_length = length; scan_requests_sent++;
+   }
+@@ -94,6 +107,7 @@ static void remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+ static void tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *control, struct sk_buff *skb) {
+   (void)control;
+   tx_frames++;
++  if (login_air) { assert(skb->len <= sizeof(air)); memcpy(air, skb->data, skb->len); air_length = skb->len; air_frames++; }
+   if (skb && skb->len > 0 && skb->len <= sizeof(last_tx_frame)) {
+     memcpy(last_tx_frame, skb->data, skb->len);
+     last_tx_len = skb->len;
+@@ -105,7 +119,7 @@ static void tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *control, st
+ static int config(struct ieee80211_hw *hw, u32 changed) { (void)hw; (void)changed; return 0; }
+ static void changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *conf, u64 flags) { (void)hw; (void)vif; (void)conf; (void)flags; }
+ static void filter(struct ieee80211_hw *hw, unsigned changed, unsigned *total, u64 multicast) { (void)hw; (void)changed; (void)multicast; *total = 0; }
+-static void wake_tx(struct ieee80211_hw *hw, struct ieee80211_txq *txq) { (void)hw; (void)txq; wake_tx_calls++; }
++static void wake_tx(struct ieee80211_hw *hw, struct ieee80211_txq *txq) { wake_tx_calls++; if (login_air) ieee80211_handle_wake_tx_queue(hw, txq); }
+ static int rts(struct ieee80211_hw *hw, u32 threshold) { (void)hw; (void)threshold; return 0; }
+ static int mock_remain_on_channel(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+                                   struct ieee80211_channel *chan, int duration,
+@@ -2103,6 +2117,181 @@ static void awdl_hwdp_ba_session_regression(void) {
+   nw_awdl_bridge_register_hw_dp(NULL, NULL);
+ }
+ 
++/* A whole 802.1X association against original mac80211: the login's frames pass before the keys, nothing else does. */
++static const u8 login_ap[] = {2, 5, 5, 5, 5, 1}, login_me[] = {2, 1, 2, 3, 4, 5};
++static const u8 login_rsn[] = {0x30, 0x14, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 1, 0, 0};
++static const u8 login_rates[] = {1, 3, 0x8c, 0x98, 0xb0};
++static struct { unsigned count, type; u8 frame[256]; size_t length; } to_macos;
++static unsigned login_lost;
++static void login_receive(void *context, size_t length, nw_packet_reader reader) {
++  assert(length <= sizeof(to_macos.frame) && !reader(context, 0, to_macos.frame, length)); to_macos.length = length; to_macos.count++;
++}
++static void login_link_lost(int reason) { (void)reason; login_lost++; }
++static void settle(void) { for (unsigned i = 0; i < 20; i++) { nw_wifi_control_poll(); nw_mainline_run(); lx_pump(); ticks++; } }
++static struct { uint64_t session, generation; unsigned sequence; u8 bytes[1024]; struct nw_control_builder b; } rpc;
++static struct nw_control_builder *ask(unsigned operation) {
++  assert(!nw_control_begin(&rpc.b, rpc.bytes, sizeof(rpc.bytes), NW_CONTROL_REQUEST, operation, ++rpc.sequence, rpc.session, rpc.generation, 0));
++  return &rpc.b;
++}
++static int answer(void) {
++  memset(&last_reply, 0, sizeof(last_reply));
++  assert(!nw_wifi_control_receive(rpc.session, rpc.b.length, copy_message, rpc.bytes)); settle();
++  if (last_reply.status) fprintf(stderr, "op %u: status %d generation %llu/%llu\n", last_reply.operation, last_reply.status, (unsigned long long)rpc.generation, (unsigned long long)last_reply.generation);
++  assert(last_reply.sequence == rpc.sequence); return last_reply.status;
++}
++static int ask_u32(unsigned operation, unsigned attribute, u32 value) { assert(!nw_control_put_u32(ask(operation), attribute, value)); return answer(); }
++static void on_air(unsigned type, const void *body, size_t length) {
++  struct sk_buff *skb = alloc_skb(512, GFP_KERNEL); assert(skb); skb_reserve(skb, 64);
++  struct ieee80211_hdr_3addr *h = skb_put(skb, sizeof(*h)); memset(h, 0, sizeof(*h));
++  static u16 sequence; h->frame_control = cpu_to_le16(type); h->seq_ctrl = cpu_to_le16(++sequence << 4);
++  memcpy(h->addr1, login_me, 6); memcpy(h->addr2, login_ap, 6); memcpy(h->addr3, login_ap, 6);
++  memcpy(skb_put(skb, length), body, length);
++  struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb); memset(status, 0, sizeof(*status));
++  status->freq = 5180; status->band = NL80211_BAND_5GHZ; status->signal = -50;
++  local_bh_disable(); ieee80211_rx_napi(expected_hw, NULL, skb, NULL); local_bh_enable(); settle();
++}
++static void login_frame(u8 kind) {
++  u8 body[] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e, 2, kind, 0, 5, 1, 1, 0, 5, 1};
++  on_air(IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA | IEEE80211_FCTL_FROMDS, body, sizeof(body));
++}
++static void from_macos(u16 protocol) {
++  u8 frame[60] = {0}; memcpy(frame, login_ap, 6); memcpy(frame + 6, login_me, 6);
++  put_unaligned_be16(protocol, frame + 12); frame[14] = 2; frame[15] = 1; assert(!nw_wifi_tx(frame, sizeof(frame))); settle();
++}
++static bool aired(u16 protocol, bool encrypted) {
++  const struct ieee80211_hdr *h = (const void *)air;
++  if (!air_frames || !ieee80211_is_data(h->frame_control) || !!ieee80211_has_protected(h->frame_control) != encrypted) return false;
++  return encrypted || get_unaligned_be16(air + ieee80211_hdrlen(h->frame_control) + 6) == protocol;
++}
++static const u8 *sent_part(unsigned operation, unsigned attribute, size_t *length) {
++  static struct nw_control_view view; assert(sent[operation].count && !nw_control_decode(sent[operation].bytes, sent[operation].length, &view));
++  rpc.generation = view.header.generation; return nw_control_get(&view, attribute, length);
++}
++static void login_network(void) {
++  const struct nw_wifi_events callbacks = {.connect_done = joined, .link_update = signal_changed, .link_lost = login_link_lost, .rx_packet = login_receive};
++  nw_wifi_set_events(&callbacks); memzero_explicit(&ui, sizeof(ui));
++  join_completions = signal_updates = 0; memset(sent, 0, sizeof(sent));
++  assert(!nw_wifi_control_attach(&rpc.session)); rpc.generation = 0;
++  ask(NW_CONTROL_INFO); assert(!answer()); settle();
++  u8 elements[64]; size_t at = 0; static const u8 name[] = {WLAN_EID_SSID, 5, 'l', 'o', 'g', 'i', 'n'};
++  memcpy(elements, name, 7); at = 7; memcpy(elements + at, login_rates, 5); at += 5; memcpy(elements + at, login_rsn, sizeof(login_rsn)); at += sizeof(login_rsn);
++  struct cfg80211_bss *bss = cfg80211_inform_bss(expected_hw->wiphy, ieee80211_get_channel(expected_hw->wiphy, 5180), CFG80211_BSS_FTYPE_PRESP,
++    login_ap, 0, WLAN_CAPABILITY_ESS | WLAN_CAPABILITY_PRIVACY, 100, elements, at, -50, GFP_KERNEL);
++  assert(bss);
++  /* The rates mac80211 notes when the beacon arrives through the radio. */
++  struct ieee80211_bss *heard = (void *)bss->priv; memcpy(heard->supp_rates, login_rates + 2, 3); heard->supp_rates_len = 3;
++  cfg80211_put_bss(expected_hw->wiphy, bss);
++  assert(opd2404_wifi_master_key(login_rsn, 32) == -ENOTCONN && !opd2404_wifi_login_state());
++  assert(!opd2404_wifi_connect_enterprise(name + 2, 5, login_ap)); settle();
++  size_t length; const u8 *akm = sent_part(NW_CONTROL_JOIN_REQUEST, NW_CONTROL_ATTR_AKM, &length);
++  assert(akm && length == 4 && get_unaligned_le32(akm) == WLAN_AKM_SUITE_8021X);
++  sent_part(NW_CONTROL_JOIN_REQUEST, NW_CONTROL_ATTR_PASSWORD, &length); assert(!length);
++  struct nw_control_builder *b = ask(NW_CONTROL_AUTHENTICATE);
++  assert(!nw_control_put(b, NW_CONTROL_ATTR_BSSID, login_ap, 6) && !nw_control_put(b, NW_CONTROL_ATTR_SSID, name + 2, 5) &&
++         !nw_control_put_u32(b, NW_CONTROL_ATTR_FREQUENCY, 5180) && !nw_control_put_u32(b, NW_CONTROL_ATTR_AUTH_TYPE, 0));
++  assert(!answer());
++  static const u8 authenticated[] = {0, 0, 2, 0, 0, 0};
++  on_air(IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_AUTH, authenticated, sizeof(authenticated)); assert(sent[NW_CONTROL_AUTH_FRAME].count == 1);
++  b = ask(NW_CONTROL_ASSOCIATE);
++  assert(!nw_control_put(b, NW_CONTROL_ATTR_BSSID, login_ap, 6) && !nw_control_put(b, NW_CONTROL_ATTR_SSID, name + 2, 5) &&
++         !nw_control_put_u32(b, NW_CONTROL_ATTR_FREQUENCY, 5180) && !nw_control_put(b, NW_CONTROL_ATTR_IE, login_rsn, sizeof(login_rsn)) &&
++         !nw_control_put_u32(b, NW_CONTROL_ATTR_PAIRWISE_CIPHER, WLAN_CIPHER_SUITE_CCMP) &&
++         !nw_control_put_u32(b, NW_CONTROL_ATTR_GROUP_CIPHER, WLAN_CIPHER_SUITE_CCMP) &&
++         !nw_control_put_u32(b, NW_CONTROL_ATTR_AKM, WLAN_AKM_SUITE_8021X) && !nw_control_put_u32(b, NW_CONTROL_ATTR_MFP, 0) &&
++         !nw_control_put_u32(b, NW_CONTROL_ATTR_WPA_VERSIONS, NL80211_WPA_VERSION_2));
++  assert(!answer() && !join_completions);
++  static const u8 associated[] = {0x11, 0, 0, 0, 1, 0xc0, 1, 3, 0x8c, 0x98, 0xb0};
++  on_air(IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_ASSOC_RESP, associated, sizeof(associated)); assert(sent[NW_CONTROL_ASSOC_RESULT].count == 1);
++  /* macOS starts its login when the link is up. */
++  assert(join_completions == 1 && join_result == NW_RES_OK && status.state == NW_STA_UP && opd2404_wifi_login_state() == 1);
++  assert(!ask_u32(NW_CONTROL_SET_OPERSTATE, NW_CONTROL_ATTR_OPERSTATE, 0) && !ask_u32(NW_CONTROL_SET_PORT, NW_CONTROL_ATTR_AUTHORIZED, 0));
++  assert(status.state == NW_STA_UP && !login_lost); /* what the supplicant does after every association */
++  ticks += 40000; settle(); assert(status.state == NW_STA_UP && join_completions == 1); /* the user may think about the password */
++  air_frames = 0; from_macos(ETH_P_IP); assert(!air_frames);
++  from_macos(ETH_P_PAE); assert(air_frames == 1 && aired(ETH_P_PAE, false));
++  to_macos.count = 0; login_frame(0);
++  assert(to_macos.count == 1 && to_macos.length == 23 && get_unaligned_be16(to_macos.frame + 12) == ETH_P_PAE && to_macos.frame[15] == 0 &&
++         !memcmp(to_macos.frame, login_me, 6) && !memcmp(to_macos.frame + 6, login_ap, 6) && sent[NW_CONTROL_RX_EAPOL].count == 1);
++  login_frame(3); assert(to_macos.count == 1 && sent[NW_CONTROL_RX_EAPOL].count == 2); /* a key frame is the supplicant's alone */
++  u8 key[64]; for (unsigned i = 0; i < sizeof(key); i++) key[i] = i + 1;
++  assert(opd2404_wifi_master_key(key, 16) == -EINVAL && !opd2404_wifi_master_key(key, sizeof(key))); settle();
++  const u8 *handed = sent_part(NW_CONTROL_JOIN_REQUEST, NW_CONTROL_ATTR_KEY, &length);
++  assert(handed && length == 32 && !memcmp(handed, key, 32) && sent[NW_CONTROL_JOIN_REQUEST].count == 2 && status.state == NW_STA_UP);
++  b = ask(NW_CONTROL_SET_KEY);
++  assert(!nw_control_put_u32(b, NW_CONTROL_ATTR_CIPHER, WLAN_CIPHER_SUITE_CCMP) && !nw_control_put_u32(b, NW_CONTROL_ATTR_KEY_INDEX, 0) &&
++         !nw_control_put_u32(b, NW_CONTROL_ATTR_KEY_FLAGS, NW_CONTROL_KEY_PAIRWISE | NW_CONTROL_KEY_DEFAULT_TX) &&
++         !nw_control_put(b, NW_CONTROL_ATTR_BSSID, login_ap, 6) && !nw_control_put(b, NW_CONTROL_ATTR_KEY, key, 16));
++  assert(!answer() && !ask_u32(NW_CONTROL_SET_PORT, NW_CONTROL_ATTR_AUTHORIZED, 1));
++  assert(opd2404_wifi_login_state() == 2 && signal_updates == 1 && join_completions == 1);
++  air_frames = 0; from_macos(ETH_P_IP); assert(air_frames == 1 && aired(ETH_P_IP, true));
++  from_macos(ETH_P_PAE); assert(air_frames == 2 && aired(ETH_P_PAE, true)); /* a later login is encrypted */
++  static const u8 reason[] = {23, 0}; /* 802.1X authentication failed */
++  on_air(IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_DEAUTH, reason, sizeof(reason));
++  assert(login_lost == 1 && status.state == NW_STA_IDLE && !opd2404_wifi_login_state());
++  nw_wifi_control_detach(rpc.session); nw_wifi_control_poll(); lx_pump();
++}
++/* Power saving reaches mac80211, survives the radio being switched, and ends by itself when links are lost. */
++static void lose_link(unsigned after) {
++  ticks += after; nw_mainline_run();
++  memzero_explicit(&ui, sizeof(ui)); lx_shared_spin_lock(&boundary_lock); status.state = NW_STA_UP; lx_shared_spin_unlock(&boundary_lock);
++  u8 bytes[64]; struct nw_control_builder b; struct nw_control_view view;
++  assert(!nw_control_begin(&b, bytes, sizeof(bytes), NW_CONTROL_EVENT, NW_CONTROL_DISCONNECTED, 0, 1, 1, 0));
++  assert(!nw_control_decode(bytes, b.length, &view)); event(NW_CONTROL_DISCONNECTED, 0, &view); nw_mainline_run();
++}
++static void power_saving(struct net_device *dev) {
++  struct wireless_dev *wdev = dev->ieee80211_ptr; unsigned lost; int result;
++  memzero_explicit(&ui, sizeof(ui)); ticks += SAVING_WAKE_MS; nw_mainline_run();
++  assert(!wdev->ps && nw_wifi_power_save_state(NULL, NULL) == 0);
++  nw_wifi_power_save(1); assert(!wdev->ps); nw_mainline_run();
++  assert(wdev->ps && nw_wifi_power_save_state(&lost, &result) == 1 && !lost && !result);
++  nw_wifi_power(0); nw_mainline_run(); nw_wifi_power(1); nw_mainline_run(); assert(wdev->ps && netif_running(dev));
++  nw_wifi_power_save(0); nw_mainline_run(); assert(!wdev->ps && nw_wifi_power_save_state(NULL, NULL) == 0);
++  lose_link(0); assert(nw_wifi_power_save_state(&lost, NULL) == 0 && !lost); /* not on: not its doing */
++  nw_wifi_power_save(1); nw_mainline_run();
++  lose_link(1000); lose_link(1000); assert(nw_wifi_power_save_state(&lost, NULL) == 1 && lost == 2 && wdev->ps);
++  lose_link(SAVING_LOST_MS + 1); assert(nw_wifi_power_save_state(&lost, NULL) == 1 && lost == 1); /* long ago */
++  asleep += 60000; lose_link(100); assert(nw_wifi_power_save_state(&lost, NULL) == 1 && lost == 1); /* right after a wake */
++  nw_wifi_disconnect(); nw_mainline_run(); assert(nw_wifi_power_save_state(&lost, NULL) == 1 && lost == 1); /* the user's wish */
++  lose_link(SAVING_WAKE_MS); lose_link(1000);
++  assert(nw_wifi_power_save_state(&lost, NULL) == 2 && lost == 3 && !wdev->ps);
++  nw_mainline_run(); assert(!wdev->ps);
++  nw_wifi_power_save(1); nw_mainline_run(); assert(wdev->ps && nw_wifi_power_save_state(NULL, NULL) == 1); /* asked for again */
++  nw_wifi_power_save(0); nw_mainline_run();
++  __clear_bit(IEEE80211_HW_SUPPORTS_PS, expected_hw->flags); nw_wifi_power_save(1); nw_mainline_run();
++  assert(!wdev->ps && nw_wifi_power_save_state(NULL, &result) == 2 && result == -EOPNOTSUPP);
++  nw_wifi_power_save(0); nw_mainline_run();
++}
++/* The firmware crashed: AWDL leaves the driver alone until it is up again and then sets its interfaces up from the start. */
++static bool restart_under_way;
++static bool restart_check(void) { return restart_under_way; }
++static void awdl_after_firmware_restart(void) {
++  static const struct nw_awdl_hw_dp_ops mock_ops = {
++    .sync_vdev = hwdp_mock_sync_vdev, .ensure_peer = hwdp_mock_ensure_peer, .reset_peer = hwdp_mock_reset_peer,
++    .setup_rx_ba = hwdp_mock_setup_rx_ba, .tx_data = hwdp_mock_tx_data, .tx_mgmt = hwdp_mock_tx_mgmt, .teardown = hwdp_mock_teardown,
++  };
++  static const uint8_t self_mac[6] = {2, 0x11, 0x22, 0x33, 0x44, 0x55};
++  void nw_wifi_hold_while(bool (*check)(void));
++  memset(&hwdp_mock, 0, sizeof(hwdp_mock)); nw_awdl_bridge_register_hw_dp(&mock_ops, &hwdp_mock);
++  nw_awdl_bridge_register_rx_filter(mock_awdl_rx_filter, NULL); nw_wifi_hold_while(restart_check);
++  nw_awdl_bridge_radio_restarted(); /* nothing set up: nothing to do */
++  unsigned before = interfaces;
++  assert(!nw_wifi_awdl_configure(1, NW_AWDL_OPER_MODE_AUTO, self_mac)); nw_mainline_run();
++  assert(hwdp_mock.sync_calls >= 1u && interfaces == before + 1 && !hwdp_mock.teardown_calls);
++  restart_under_way = true;
++  hwdp_mock.sync_calls = 0; unsigned filters = awdl_rx_filter_calls, frames = tx_frames, rocs = hw_roc_starts;
++  assert(!nw_wifi_awdl_configure(1, NW_AWDL_OPER_MODE_AUTO, self_mac)); /* a request in between waits too */
++  for (unsigned i = 0; i < 40; i++) { ticks += 16; nw_mainline_run(); lx_pump(); }
++  assert(!hwdp_mock.sync_calls && !hwdp_mock.teardown_calls && awdl_rx_filter_calls == filters && tx_frames == frames && hw_roc_starts == rocs);
++  assert(!nw_mainline_pending() && nw_mainline_next_wait_ms(1000) == 1000); /* and the worker sleeps */
++  nw_awdl_bridge_radio_restarted(); restart_under_way = false;
++  nw_mainline_run();
++  assert(hwdp_mock.teardown_calls == 1 && hwdp_mock.sync_calls >= 1 && interfaces == before + 1);
++  hwdp_mock.teardown_calls = 0; ticks += 16; nw_mainline_run(); assert(!hwdp_mock.teardown_calls); /* once */
++  /* Switched off while the firmware was away: it stays off. */
++  assert(!nw_wifi_awdl_configure(0, NW_AWDL_OPER_MODE_AUTO, self_mac)); nw_awdl_bridge_radio_restarted(); nw_mainline_run();
++  assert(interfaces == before);
++  nw_wifi_hold_while(NULL); nw_awdl_bridge_register_hw_dp(NULL, NULL); nw_awdl_bridge_register_rx_filter(NULL, NULL);
++}
+ int main(void) {
+   lx_plat = &platform; lx_root_init();
+   fail_allocation = true; assert(nw_mainline_init() == -ENOMEM); nw_mainline_shutdown();
+@@ -2112,6 +2301,7 @@ int main(void) {
+   assert(!lx_init_cfg80211_init()); assert(!lx_init_ieee80211_init());
+   expected_hw = ieee80211_alloc_hw(16, &ops); assert(expected_hw);
+   expected_hw->queues = 4; ieee80211_hw_set(expected_hw, HAS_RATE_CONTROL);
++  ieee80211_hw_set(expected_hw, SUPPORTS_PS); ieee80211_hw_set(expected_hw, SUPPORTS_DYNAMIC_PS);
+   static const struct ieee80211_iface_limit iface_limits[] = {
+     { .max = 1, .types = BIT(NL80211_IFTYPE_STATION) },
+     { .max = 1, .types = BIT(NL80211_IFTYPE_P2P_DEVICE) },
+@@ -2159,6 +2349,8 @@ int main(void) {
+   data_boundary(dev); power_and_scan_ordering(dev); join_channel_hint(); join_completion_and_signal(); notification_boundary(dev);
+   scan_frequencies_reach_the_supplicant();
+   held_age_is_taken_at_the_read(); held_list_leaves_out_long_unheard();
++  login_air = true; login_network(); login_air = false;
++  power_saving(dev);
+   p2p_mainline_coex_and_preemption();
+   awdl_live_bridge_bugs_bcd_regression(dev);
+   awdl_cd88l_fixes_regression(dev);
+@@ -2168,6 +2360,7 @@ int main(void) {
+   awdl_cd88av_reo_restore_and_stream_coex_regression(dev);
+   wifi_perf_cd88aw_regression(dev);
+   awdl_hwdp_ba_session_regression();
++  awdl_after_firmware_restart();
+   nw_mainline_shutdown(); ieee80211_unregister_hw(expected_hw); ieee80211_free_hw(expected_hw);
+   lx_exit_ieee80211_exit(); lx_exit_cfg80211_exit();
+   for (unsigned i = 0; i < 10; i++) { lx_pump(); ticks++; }
+diff --git a/tests/supplicant_test.c b/tests/supplicant_test.c
+index 1f19ba2..a18b5b2 100644
+--- a/tests/supplicant_test.c
++++ b/tests/supplicant_test.c
+@@ -78,7 +78,13 @@ static u8 anonce[32], gtk[32], group2[32], igtk[16], message3[512];
+ static size_t message3_length;
+ static struct wpa_supplicant *supplicant;
+ static int passed;
+-static int open_network, wrong_password, scan_mode, scan_abort_join_mode;
++static int stale_rsn, open_network, wrong_password, scan_mode, scan_abort_join_mode;
++/* 802.1X: macOS logs in, so the supplicant gets the master key late, after message 1 of the handshake. */
++static int enterprise;
++static unsigned key_sent;
++static u8 master_key[32];
++static u8 rsn_eap[sizeof(rsn_wpa2)], wpa1_eap[sizeof(wpa1_tkip_ie)];
++
+ static int mixed_mode, wpa1_mode, sae_mode, transition_mode, wrong_sae, wrong_sae_local;
+ /* WPA2/WPA3 transition AP, station given the daemon's pre-derived PMK (IO80211 cipher 6): PSK, never SAE. */
+ static int transition_pmk;
+@@ -114,6 +120,7 @@ static void eapol(const u8 *frame, size_t length)
+ }
+ static int active_akmp(void)
+ {
++  if (enterprise) return WPA_KEY_MGMT_IEEE8021X;
+ #ifdef CONFIG_SAE
+   if (sae_mode || transition_mode) return WPA_KEY_MGMT_SAE;
+ #endif
+@@ -128,6 +135,14 @@ static unsigned active_key_ver(void)
+ static size_t beacon_security_ies(u8 *dst)
+ {
+   if (open_network) return 0;
++  if (enterprise && !wpa1_mode) {
++    os_memcpy(dst, rsn_eap, sizeof(rsn_eap));
++    return sizeof(rsn_eap);
++  }
++  if (wpa1_mode && enterprise) {
++    os_memcpy(dst, wpa1_eap, sizeof(wpa1_eap));
++    return sizeof(wpa1_eap);
++  }
+   if (wpa1_mode) {
+     os_memcpy(dst, wpa1_tkip_ie, sizeof(wpa1_tkip_ie));
+     return sizeof(wpa1_tkip_ie);
+@@ -198,8 +213,33 @@ static void message1(void)
+ {
+   u8 frame[512];
+   size_t length = key_message(frame, active_key_ver() | WPA_KEY_INFO_KEY_TYPE | WPA_KEY_INFO_ACK, 1, NULL, 0);
++  if (enterprise && !wpa1_mode) {
++    /* The PMKID an access point adds after a login: no cache entry matches it. */
++    static const u8 pmkid[] = { 0xdd, 20, 0x00, 0x0f, 0xac, 4 };
++    os_memcpy(frame + length, pmkid, sizeof(pmkid)); os_memset(frame + length + sizeof(pmkid), 0x5a, 16);
++    WPA_PUT_BE16(frame + length - 2, 22); length += 22; WPA_PUT_BE16(frame + 2, length - 4);
++  }
+   eapol(frame, length);
+ }
++static void send_master_key(void)
++{
++  u8 bytes[128]; struct nw_control_builder b;
++  event_begin(&b, bytes, sizeof(bytes), NW_CONTROL_JOIN_REQUEST);
++  assert(!nw_control_put(&b, NW_CONTROL_ATTR_KEY, master_key, sizeof(master_key)));
++  __atomic_store_n(&key_sent, 1, __ATOMIC_RELEASE);
++  send_packet(&b);
++}
++static void login(void)
++{
++  static const u8 identity[] = { 2, 0, 0, 5, 1, 1, 0, 5, 1 }, success[] = { 2, 0, 0, 4, 3, 2, 0, 4 };
++  eapol(identity, sizeof(identity));
++  /* A key of an unknown login must not count. */
++  eapol(success, sizeof(success));
++  message1();
++  usleep(200000);
++  assert(!m2_seen);
++  send_master_key();
++}
+ static void wpa1_group_send(unsigned replay, const u8 *gtk_bytes, unsigned keyidx)
+ {
+   u8 frame[512];
+@@ -214,7 +254,7 @@ static void message3_send(void)
+     /* WPA1 M3 carries unencrypted WPA IE; GTK follows in Group Key Handshake 1/2 after M4. */
+     message3_length = key_message(message3,
+       active_key_ver() | WPA_KEY_INFO_KEY_TYPE | WPA_KEY_INFO_INSTALL | WPA_KEY_INFO_ACK | WPA_KEY_INFO_MIC,
+-      2, wpa1_tkip_ie, sizeof(wpa1_tkip_ie));
++      2, enterprise ? wpa1_eap : wpa1_tkip_ie, sizeof(wpa1_tkip_ie));
+     eapol(message3, message3_length);
+     return;
+   }
+@@ -222,7 +262,10 @@ static void message3_send(void)
+   u8 plain[160];
+   os_memset(plain, 0, sizeof(plain));
+   size_t offset = 0;
+-  if (mixed_mode) {
++  if (enterprise) {
++    os_memcpy(plain + offset, rsn_eap, sizeof(rsn_eap));
++    offset += sizeof(rsn_eap);
++  } else if (mixed_mode) {
+     os_memcpy(plain + offset, rsn_mixed, sizeof(rsn_mixed));
+     offset += sizeof(rsn_mixed);
+     os_memcpy(plain + offset, wpa1_tkip_ie, sizeof(wpa1_tkip_ie));
+@@ -300,6 +343,7 @@ static void group_rekey(void)
+ static void transmitted(const struct nw_control_view *request)
+ {
+   size_t length; const u8 *data = nw_control_get(request, NW_CONTROL_ATTR_EAPOL, &length);
++  assert(!enterprise || __atomic_load_n(&key_sent, __ATOMIC_ACQUIRE)); /* No EAPOL-Start of its own either. */
+   assert(data && length >= 99 && length <= 512);
+   const struct wpa_eapol_key *key = (const void *)(data + 4);
+   unsigned info = WPA_GET_BE16(key->key_info);
+@@ -314,7 +358,9 @@ static void transmitted(const struct nw_control_view *request)
+       os_memcpy(pmk, ap_sae.pmk, 32);
+     } else
+ #endif
+-    {
++    if (enterprise) {
++      os_memcpy(pmk, master_key, sizeof(pmk));
++    } else {
+       assert(!pbkdf2_sha1((const char *)password, ssid, sizeof(ssid) - 1, 4096, pmk, sizeof(pmk)));
+     }
+     int pairwise_cipher = WPA_CIPHER_CCMP;
+@@ -561,19 +607,19 @@ static void *kernel(void *unused)
+         assert(cipher == 0 && group_cipher == 0 && akm == 0 && mfp == 0 && wpa_versions == 0);
+       } else if (mixed_mode) {
+         assert(cipher == RSN_CIPHER_SUITE_CCMP && group_cipher == RSN_CIPHER_SUITE_TKIP);
+-        assert(akm == RSN_AUTH_KEY_MGMT_PSK_OVER_802_1X && wpa_versions == 2);
++        assert(akm == (enterprise ? RSN_AUTH_KEY_MGMT_UNSPEC_802_1X : RSN_AUTH_KEY_MGMT_PSK_OVER_802_1X) && wpa_versions == 2);
+       } else if (wpa1_mode) {
+         assert(cipher == RSN_CIPHER_SUITE_TKIP && group_cipher == RSN_CIPHER_SUITE_TKIP);
+-        assert(akm == RSN_AUTH_KEY_MGMT_PSK_OVER_802_1X && wpa_versions == 1);
++        assert(akm == (enterprise ? RSN_AUTH_KEY_MGMT_UNSPEC_802_1X : RSN_AUTH_KEY_MGMT_PSK_OVER_802_1X) && wpa_versions == 1);
+       } else if (transition_pmk) {
+         assert(cipher == RSN_CIPHER_SUITE_CCMP && group_cipher == RSN_CIPHER_SUITE_CCMP);
+-        assert(akm == RSN_AUTH_KEY_MGMT_PSK_OVER_802_1X && mfp == 1 && wpa_versions == 2);
++        assert(akm == (enterprise ? RSN_AUTH_KEY_MGMT_UNSPEC_802_1X : RSN_AUTH_KEY_MGMT_PSK_OVER_802_1X) && mfp == 1 && wpa_versions == 2);
+       } else if (sae_mode || transition_mode) {
+         assert(cipher == RSN_CIPHER_SUITE_CCMP && group_cipher == RSN_CIPHER_SUITE_CCMP);
+         assert(akm == RSN_AUTH_KEY_MGMT_SAE && mfp == 1 && wpa_versions == 4);
+       } else {
+         assert(cipher == RSN_CIPHER_SUITE_CCMP && group_cipher == RSN_CIPHER_SUITE_CCMP);
+-        assert(akm == RSN_AUTH_KEY_MGMT_PSK_OVER_802_1X && wpa_versions == 2);
++        assert(akm == (enterprise ? RSN_AUTH_KEY_MGMT_UNSPEC_802_1X : RSN_AUTH_KEY_MGMT_PSK_OVER_802_1X) && wpa_versions == 2);
+       }
+       break;
+     }
+@@ -617,7 +663,9 @@ static void *kernel(void *unused)
+       assert(!nw_control_put(&b, NW_CONTROL_ATTR_SSID, ssid, sizeof(ssid) - 1));
+       if (!open_network) assert(!nw_control_put_u32(&b, NW_CONTROL_ATTR_FREQUENCY, 5180));
+       assert(!nw_control_put(&b, NW_CONTROL_ATTR_BSSID, ap, sizeof(ap)));
+-      if (!open_network) {
++      if (enterprise) {
++        assert(!nw_control_put_u32(&b, NW_CONTROL_ATTR_AKM, RSN_AUTH_KEY_MGMT_UNSPEC_802_1X));
++      } else if (!open_network) {
+         if (wpa1_mode || transition_pmk) {
+           /* Exercise 64-hex pre-derived PMK (IO80211 cipher=6 path). */
+           u8 pmk[32];
+@@ -667,7 +715,12 @@ static void *kernel(void *unused)
+       size_t resp_len = beacon_security_ies(resp_ies);
+       assert(!nw_control_put(&b, NW_CONTROL_ATTR_IE, resp_ies, resp_len));
+       send_packet(&b);
+-      if (!open_network) message1();
++      if (enterprise) {
++        uint32_t akm, versions;
++        assert(!nw_control_get_u32(&request, NW_CONTROL_ATTR_AKM, &akm) && akm == RSN_AUTH_KEY_MGMT_UNSPEC_802_1X);
++        assert(!nw_control_get_u32(&request, NW_CONTROL_ATTR_WPA_VERSIONS, &versions) && versions == (wpa1_mode ? 1u : 2u));
++        login();
++      } else if (!open_network) message1();
+       break;
+     }
+     case NW_CONTROL_SET_OPERSTATE: {
+@@ -758,7 +811,8 @@ int main(int argc, char **argv)
+ {
+   assert(argc == 3);
+   const char *mode = argv[2];
+-  open_network = !strcmp(mode, "open");
++  open_network = !strcmp(mode, "open") || !strcmp(mode, "open-after-wpa2");
++  stale_rsn = !strcmp(mode, "open-after-wpa2");
+   wrong_password = !strcmp(mode, "wrong");
+   scan_mode = !strcmp(mode, "scan");
+   scan_abort_join_mode = !strcmp(mode, "scan-abort-join");
+@@ -767,6 +821,12 @@ int main(int argc, char **argv)
+   sae_mode = !strcmp(mode, "wpa3-sae");
+   transition_mode = !strcmp(mode, "wpa3-transition");
+   transition_pmk = !strcmp(mode, "wpa3-transition-pmk");
++  enterprise = !strncmp(mode, "enterprise", 10);
++  if (!strcmp(mode, "enterprise-wpa1")) wpa1_mode = 1;
++  os_memcpy(rsn_eap, rsn_wpa2, sizeof(rsn_eap)); os_memcpy(wpa1_eap, wpa1_tkip_ie, sizeof(wpa1_eap));
++  for (size_t i = 0; i + 4 <= sizeof(rsn_eap); i++) if (!os_memcmp(rsn_eap + i, "\x00\x0f\xac\x02", 4)) rsn_eap[i + 3] = 1;
++  for (size_t i = 0; i + 4 <= sizeof(wpa1_eap); i++) if (i > 14 && !os_memcmp(wpa1_eap + i, "\x00\x50\xf2\x02", 4) && i + 4 == sizeof(wpa1_eap)) wpa1_eap[i + 3] = 1;
++  for (unsigned i = 0; i < sizeof(master_key); i++) master_key[i] = (u8)(i * 7 + 3);
+   marks_mode = !strcmp(mode, "wpa2-marks") || !strcmp(mode, "wpa3-sae-marks");
+   if (!strcmp(mode, "wpa3-sae-marks")) sae_mode = 1;
+   if (marks_mode) password = (const u8 *)passphrase_marks;
+@@ -801,6 +861,8 @@ int main(int argc, char **argv)
+   struct wpa_interface interface; os_memset(&interface, 0, sizeof(interface));
+   interface.ifname = "en0"; interface.driver = "sheng"; interface.confname = argv[1];
+   supplicant = wpa_supplicant_add_iface(global, &interface, NULL); assert(supplicant);
++  /* What a WPA2 connection leaves behind: the values belong to the network before this one. */
++  if (stale_rsn) supplicant->wpa_proto = WPA_PROTO_RSN;
+   eloop_register_timeout(0, 1000, check, NULL, NULL);
+   eloop_register_timeout(12, 0, timeout, NULL, NULL);
+   wpa_supplicant_run(global);
+diff --git a/tools/build-supplicant.py b/tools/build-supplicant.py
+index a8bb03c..906baa7 100644
+--- a/tools/build-supplicant.py
++++ b/tools/build-supplicant.py
+@@ -28,6 +28,7 @@ if not compiler: raise SystemExit("clang is required")
+ flags = ["-O2", "-g", "-Wall", "-MMD", "-Werror=implicit-function-declaration",
+          "-I" + str(root / "include"), "-I" + str(root / "userspace"),
+          "-I" + str(root / "out/wpa-src/wpa_supplicant")]
++if args.target == "host": flags += ["-D__be16=unsigned short", "-D__sum16=unsigned short"]
+ link = []
+ if args.target in ("ios", "macos"):
+     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos" if args.target == "ios" else "macosx", "--show-sdk-path"],
+diff --git a/tools/test-control-endpoint.py b/tools/test-control-endpoint.py
+index 9f71cb8..0e47d1d 100644
+--- a/tools/test-control-endpoint.py
++++ b/tools/test-control-endpoint.py
+@@ -13,7 +13,8 @@ subprocess.run(["bash", str(root / "tools/pin-headers.sh")], check=True)
+ sources = [root / path for path in ("tests/control_endpoint_test.c", "src/nw_control.c", "src/nw_control_wire.c", "shim/src/lx_rt.c")]
+ compiler = shutil.which("clang")
+ if not compiler: raise SystemExit("clang is required")
+-command = [compiler, "-std=gnu11", "-O1", "-g", "-pthread", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
++command = [compiler, "-std=gnu11", "-O1", "-g", "-pthread", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
++           "-include", "pthread.h", "-include", str(root / "tests/linux_host.h")]
+ for directory in ("shim/include", "include", "out/pinned"): command += ["-I", str(root / directory)]
+ subprocess.run([*command, *map(str, sources), "-o", str(out / "control-endpoint-test")], check=True)
+ result = subprocess.run([str(out / "control-endpoint-test")], text=True, capture_output=True, timeout=20)
+diff --git a/tools/test-mainline-runtime.py b/tools/test-mainline-runtime.py
+index a1c1fc8..05d6d5f 100644
+--- a/tools/test-mainline-runtime.py
++++ b/tools/test-mainline-runtime.py
+@@ -32,6 +32,7 @@ for line in ["tests/mainline_runtime_test.c", *(root / "tools/sources.txt").read
+     extra = []
+     if tree in ("mac80211", "cfg80211"): extra += ["-I", str(root / "out" / tree)]
+     if tree == "crypto" or name == "src/nw_crypto_mac80211.c": extra += ["-I", str(root / "shim/crypto"), "-I", str(root / "out/crypto")]
++    if name.startswith("tests/"): extra += ["-I", str(root / "out/mac80211")]
+     if name in ("src/nw_fils.c", "src/nw_crypto_mac80211.c"): extra += ["-I", str(root / "out/mac80211")]
+     if name.startswith("src/nw_cfg80211_") or name == "src/nw_awdl_bridge.c": extra += ["-I", str(root / "out/cfg80211")]
+     if tree == "crypto" and name == "aes-siv.c": extra += ["-Daes_siv_encrypt=nw_aes_siv_encrypt", "-Daes_siv_decrypt=nw_aes_siv_decrypt"]
+diff --git a/tools/test-supplicant.py b/tools/test-supplicant.py
+index 694d6e7..2f44ec3 100644
+--- a/tools/test-supplicant.py
++++ b/tools/test-supplicant.py
+@@ -57,7 +57,7 @@ modes = (
+     "wpa3-transition-pmk",
+     "wpa2-marks",
+     "wpa3-sae-marks",
+-    "open",
++    "open", "open-after-wpa2", "enterprise", "enterprise-wpa1",
+     "wrong",
+     "wrong-sae",
+     "wrong-sae-local",

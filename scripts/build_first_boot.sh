@@ -4,10 +4,13 @@
 #   userdata.img         everything, erases the data on the tablet. Only without an option: 16 GB, and needed for a new installation only.
 #   userdata-system.img  with --system: boot volume and macOS itself, for another macOS build. The data stays.
 #   userdata-boot.img    always: the boot volume. macOS and the data stay.
+# UNIXNU_PAD_AWDL=1 before the command: AirDrop. Another Wi-Fi module (software AWDL) and awdl=1; the normal build does not contain it.
 # The native display needs evidence/direct-ufs-gop-device.json from a real boot of this tablet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source private/env.sh
+AWDL_KERNEL= AWDL_ARG=
+[ "${UNIXNU_PAD_AWDL:-0}" != 1 ] || { AWDL_KERNEL=--awdl; AWDL_ARG="--kernel-arg awdl=1"; }
 export PATH="$UNIXNU_TOOLCHAIN/bin:$PATH"
 python3 scripts/check_source_pins.py
 # The colour calibration of the panel from this tablet's vendor partition (/etc/display). prepare_pad_dpu.py expects this file name, and
@@ -28,7 +31,8 @@ if [ "${1:-}" != --payload-only ]; then
     # display pipeline again.
     # --dpu-fence-gate: a frame whose drawing has finished goes to the display from the GPU thread.
     # --a750-cp-timestamps: the GPU times of the Metal performance display come from it.
-    python3 scripts/build_pad_storage_kernel.py --direct-ufs --edge-scheduler --gop-display --dpu-commit-active --dpu-fence-gate --a750-graphics \
+    # shellcheck disable=SC2086
+    python3 scripts/build_pad_storage_kernel.py $AWDL_KERNEL --direct-ufs --edge-scheduler --gop-display --dpu-commit-active --dpu-fence-gate --a750-graphics \
         --a750-cp-timestamps --a750-upstream $ADRENO --iris33 --wifi-stack --bluetooth
 fi
 # The Metal driver: breezeczz's v505 source (branch pr/v505-compute-ssbo-reorder-and-batch-lut of breezeczz/NativeMetal) plus
@@ -98,7 +102,7 @@ python3 scripts/build_pad_storage_payload.py --direct-ufs --edge-scheduler --cpu
     --stay-in-macos --panic-screen \
     --dpu-scanout 2 --dpu-vblank --panel-120hz --touch-transport --pogo-keyboard \
     --a750-graphics --gpu-stock-dvfs --a750-metal-runtime out/first-boot/wireless/build.json --wifi-pcie 4 --kernel-arg apfs-boot-shim=1 \
-    --kernel-arg opd2404-pencil=0 --kernel-arg deep-sleep=0 \
+    --kernel-arg opd2404-pencil=0 --kernel-arg deep-sleep=0 $AWDL_ARG \
     --kernel-arg acm_fastsim=1 --kernel-arg offline-key-events=1 --kernel-arg aks=1 --kernel-arg aks-sls=3 \
     --drop-kernel-arg serial=3 --drop-kernel-arg opd2404-a750-smmu-observe=1 \
     --drop-kernel-arg armcpu-diagnostics=1 --drop-kernel-arg opd2404-page-diag=1 --drop-kernel-arg opd2404-scanout-capture=1
