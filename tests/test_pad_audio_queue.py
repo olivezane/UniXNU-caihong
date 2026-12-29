@@ -12,13 +12,14 @@ FUNCTIONS = ("framesSinceAt", "slewTargetHwFrames", "resetOutStreamSync", "onOut
              "clearRing", "clearSkipped", "pumpSpeakerOutput", "restartQueue", "endPeriods", "submitDpPeriod", "pumpDpOutput", "submitHphPeriod",
              "pumpHphOutput", "checkQueues")
 STREAMS = {"speaker": "Speaker", "dp": "Dp", "hph": "Hph"}
-CASES = ("clean", "one", "spread", "four", "halt", "late", "refused")
+CASES = ("clean", "turned", "one", "spread", "four", "halt", "late", "refused")
 # Changes that undo one part, and a case that must see each.
 MUTATIONS = (
     ("never starts again", "if (waiting) return;", "return;", "four"),
     ("no silence before the pace is known", "(st.relatch && !st.lastWriteDoneHost) ||", "", "four"),
     ("old sound stays in the ring", "    clearRing(ring, 0, kRingFrames);\n", "", "four"),
     ("an empty queue stays empty", "if (queue.count && !queue.stuck(", "if (!queue.stuck(", "refused"),
+    ("the speakers do not follow the picture", "static_cast<int32_t>(swapSides ? r16 : l16)", "static_cast<int32_t>(l16)", "turned"),
     ("any answer counts", "if (!ended) return;", "", "four"),
 )
 
@@ -73,7 +74,7 @@ class AudioQueue(unittest.TestCase):
     def test_mutations(self):
         for number, (what, old, new, case) in enumerate(MUTATIONS):
             program = self.build(f"m{number}", (old, new))
-            for stream in STREAMS:
+            for stream in ("speaker",) if case == "turned" else STREAMS:     # only the speakers turn
                 with self.subTest(what, stream=stream):
                     self.assertNotEqual(subprocess.run([program, case, stream], capture_output=True).returncode, 0)
 

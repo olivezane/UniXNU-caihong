@@ -28,6 +28,7 @@ extern "C" {
 #include "PadAudioReach.h"
 #include "PadAudioQueue.h"
 #include "PadAw882xx.h"
+#include "PadOrient.h"
 #include "QcomRpmh.h"
 }
 #include "PadDp.h"
@@ -39,6 +40,7 @@ extern "C" volatile int32_t opd2404_audio_service_stats[8];
 extern "C" volatile uint64_t opd2404_audio_clock_stats[4];
 
 typedef void (*Opd2404AdspRxFn)(void *ctx, const uint8_t *data, uint32_t length);
+extern "C" int opd2404_orient_angle(void) __attribute__((weak_import));
 extern "C" void opd2404_adsp_audio_attach(Opd2404AdspRxFn rx, void *ctx) __attribute__((weak_import));
 extern "C" void opd2404_adsp_audio_set_active(bool active) __attribute__((weak_import));
 extern "C" bool opd2404_adsp_audio_is_ready(void) __attribute__((weak_import));
@@ -919,6 +921,7 @@ void noteWriteDonePacing(unsigned idx, uint64_t rxHost)
 //   Left  -> slots 0 (L-Top), 2 (L-Bot), 6 (L-High)
 //   Right -> slots 1 (R-Top), 3 (R-Bot), 5 (R-High)
 //   Slots 4, 7 -> 0
+// Both sides change places when the tablet is held the other way round (padOrientSwapSides).
 bool submitSpeakerPeriod(uint64_t seqId, uint64_t startFrame, bool silence, bool fadeIn, bool fadeOut)
 {
     uint8_t b[GPR_MAX_PACKET];
@@ -930,6 +933,7 @@ bool submitSpeakerPeriod(uint64_t seqId, uint64_t startFrame, bool silence, bool
         memset(dst, 0, kTdmPeriodBytes);
     } else {
         const uint32_t at = static_cast<uint32_t>(startFrame % kRingFrames);
+        const bool swapSides = !gAudio.tone && opd2404_orient_angle && padOrientSwapSides(opd2404_orient_angle());
         for (uint32_t i = 0; i < kPeriodFrames; ++i) {
             const uint32_t idx = (at + i) % kRingFrames;
             int16_t l16 = 0, r16 = 0;
@@ -954,8 +958,8 @@ bool submitSpeakerPeriod(uint64_t seqId, uint64_t startFrame, bool silence, bool
                 if (al > peak) peak = al;
                 if (ar > peak) peak = ar;
             }
-            const int32_t l32 = static_cast<int32_t>(l16) << 16;
-            const int32_t r32 = static_cast<int32_t>(r16) << 16;
+            const int32_t l32 = static_cast<int32_t>(swapSides ? r16 : l16) << 16;
+            const int32_t r32 = static_cast<int32_t>(swapSides ? l16 : r16) << 16;
             int32_t *f = dst + i * kTdmChannels;
             f[0] = l32;
             f[1] = r32;

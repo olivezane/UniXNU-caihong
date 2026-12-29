@@ -67,6 +67,8 @@ extern "C" bool opd2404_ufs_unpark(void) __attribute__((weak_import));
 extern "C" unsigned opd2404_ufs_park_report(char *, size_t) __attribute__((weak_import));
 extern "C" bool opd2404_wifi_link_powered(void) __attribute__((weak_import));
 extern "C" void opd2404_wifi_sleep(int sleeping) __attribute__((weak_import));
+extern "C" int opd2404_camera_get_torch(void) __attribute__((weak_import));
+extern "C" int opd2404_camera_set_torch(int percent) __attribute__((weak_import));
 
 namespace {
 
@@ -284,6 +286,8 @@ IOReturn sleepWakeInterest(void *, void *, natural_t message, IOService *, void 
         if (gDisplayWasAwake && &opd2404_display_sleep_request) {
             opd2404_display_sleep_request(true);
         }
+        // The PMIC keeps the light on by itself while everything else sleeps.
+        if (&opd2404_camera_get_torch && &opd2404_camera_set_torch && opd2404_camera_get_torch() > 0) (void)opd2404_camera_set_torch(0);
         if (&opd2404_wifi_sleep) opd2404_wifi_sleep(1);
         if (gButtonIrqRc == 0) (void)armcpu_spi_mask(kSpmiPeriphIntid, false);
         break;

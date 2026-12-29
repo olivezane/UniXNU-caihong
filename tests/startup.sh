@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; export T
 mkdir -p "$T/bin" "$T/private/var/db" "$T/private/var/log"
 printf '#!/bin/bash\necho "$*" >> "$T/did"\n' > "$T/bin/launchctl"
-printf '#!/bin/bash\nn=$(($(cat "$T/n" 2>/dev/null || echo 0) + 1)); echo $n > "$T/n"; [ $n -gt ${LATE:-0} ] && printf "start -0: off=x\\npanic: none\\n" || echo pending\n' > "$T/bin/sysctl"
+printf '#!/bin/bash\n[ "$1" = -w ] && { echo "$*" >> "$T/did"; exit 0; }\nn=$(($(cat "$T/n" 2>/dev/null || echo 0) + 1)); echo $n > "$T/n"; [ $n -gt ${LATE:-0} ] && printf "start -0: off=x\\npanic: none\\n" || echo pending\n' > "$T/bin/sysctl"
 chmod +x "$T"/bin/*
 run() { rm -f "$T/did" "$T/n"; touch "$T/did"; STARTUP_ROOT=$T STARTUP_PAUSE=0 STARTUP_PATH="$T/bin:/usr/bin:/bin" sh package/startup/startup.sh > "$T/out" 2>&1; }
 check() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1"; echo "  want $2"; echo "  got  $3"; touch "$T/failed"; fi; }
@@ -16,6 +16,10 @@ check "notes the reason" "start -0: off=x panic: none" "$(grep -v '^==' "$record
 LATE=0; run
 check "only once" "" "$(cat "$T/did")"
 check "one entry for each start" "2" "$(grep -c '^== started' "$record")"
+touch "$T/private/var/db/org.unixnu.auto-rotate"; run
+check "turns the picture only when asked to" "-w hw.opd2404_rotate=1" "$(cat "$T/did")"
+rm "$T/private/var/db/org.unixnu.auto-rotate"; run
+check "and not any more" "" "$(cat "$T/did")"
 LATE=1000; run
 check "goes on without an answer" "the kernel does not say" "$(tail -1 "$record")"
 LATE=0; yes line | head -2000 > "$record"; run

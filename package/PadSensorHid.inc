@@ -5,7 +5,9 @@
 //   - 0xFF00 / 0x0005 (Temperature, kIOHIDEventTypeTemperature = 15): SOC MTR Temp Sensor, GPU MTR Temp Sensor
 //   - 0xFF08 / 0x0003 (Voltage,     kIOHIDEventTypePower       = 25): OPD2404 Battery Voltage
 //   - 0xFF08 / 0x0002 (Current,     kIOHIDEventTypePower       = 25): OPD2404 Battery Current
+//   - 0x0020 / 0x008A (Orientation, kIOHIDEventTypeOrientation = 10): how the tablet is held, only while hw.opd2404_rotate was switched on
 #include "PadHidEventServiceAbi.h"
+#include "PadOrient.h"
 #include "PadThermal.h"
 
 extern "C" {
@@ -20,7 +22,10 @@ enum PadSensorKind : uint8_t {
     kPadSensorBattVolt = 2,
     kPadSensorBattCurr = 3,
     kPadSensorCount = 4,
+    kPadSensorOrient = 5,    // not among those that always start
 };
+
+static int padOrientAngle;      // what the orientation service answers
 
 class PadSensorHid : public IOHIDEventService {
     OSDeclareDefaultStructors(PadSensorHid)
@@ -93,17 +98,28 @@ public:
                 return IOHIDEvent::powerEvent(ts, fixedA, 1u /* Current */, 0u, 0u);
             }
         }
+        if (type == 10u && kind == kPadSensorOrient) return orientation(ts);
         return IOHIDEventService::copyEvent(type, matching, options);
+    }
+
+    static IOHIDEvent *orientation(uint64_t ts) {
+        IOHIDEvent *event = IOHIDEvent::orientationEvent(ts, 2u /* tilt */, 0u);
+        if (event) event->setFixedValue(0xa0006u /* tilt about Z */,
+                                        padOrientTilt(__atomic_load_n(&padOrientAngle, __ATOMIC_ACQUIRE)) * 65536, 0u);
+        return event;
     }
 };
 OSDefineMetaClassAndStructors(PadSensorHid, IOHIDEventService)
 
 static PadSensorHid *padSensorHids[kPadSensorCount];
+static IOService *padSensorProvider;
 
 extern "C" void opd2404_sensor_hid_start(IOService *provider)
 {
     if (!provider) return;
     if (__atomic_load_n(&padSensorHids[0], __ATOMIC_ACQUIRE)) return;
+    provider->retain();
+    __atomic_store_n(&padSensorProvider, provider, __ATOMIC_RELEASE);
     struct Spec { PadSensorKind k; uint32_t page; uint32_t usage; const char *name; };
     static const Spec specs[kPadSensorCount] = {
         {kPadSensorSocTemp,  0xff00u, 5u, "SOC MTR Temp Sensor"},
@@ -123,4 +139,34 @@ extern "C" void opd2404_sensor_hid_start(IOService *provider)
             s->release();
         }
     }
+}
+
+// The angle of the picture for WindowServer. Only the thread of PadSensors.cpp calls this. The service appears with the first call: a sensor
+// that is there from the start and says 0 would take back an angle chosen in the display settings. False: not yet, try again.
+extern "C" bool opd2404_orientation_hid_publish(int angle)
+{
+    static PadSensorHid *service;
+    __atomic_store_n(&padOrientAngle, angle, __ATOMIC_RELEASE);
+    if (service) {
+        IOHIDEvent *event = PadSensorHid::orientation(mach_absolute_time());
+        if (!event) return false;
+        service->dispatchEvent(event);
+        event->release();
+        return true;
+    }
+    IOService *provider = __atomic_load_n(&padSensorProvider, __ATOMIC_ACQUIRE);
+    char uuid[37]{};
+    // SkyLight and QuartzCore look for the display whose DisplayContainerID is this (build_pad_display.py).
+    if (!provider || !opd2404_builtin_display_uuid(uuid)) return false;
+    auto *fresh = new PadSensorHid;
+    if (!fresh) return false;
+    fresh->configure(kPadSensorOrient, 0x20u, 0x8au, "OPD2404 Orientation");
+    const bool attached = fresh->init() && fresh->setProperty("kUSBContainerID", uuid) && fresh->attach(provider);
+    if (attached && fresh->start(provider)) {
+        service = fresh;        // whoever finds it asks for the present angle (copyEvent)
+        return true;
+    }
+    if (attached) fresh->detach(provider);
+    fresh->release();
+    return false;
 }

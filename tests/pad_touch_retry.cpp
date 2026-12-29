@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "PadOrient.h"
 #include "PadTouchRetry.h"
 constexpr uint64_t Ms = 24000;
 constexpr int kMillisecondScale = 1, kSecondScale = 1000;
@@ -23,7 +24,7 @@ static void IOSimpleLockUnlockEnableInterrupt(int, bool) {}
 static int padTouchCharger = 1;
 static unsigned padTouchSuspendAcks, padTouchResumes, padTouchBusState, padTouchRecoveryDeferred, padTouchResumeErrors, padTouchIrqs, padTouchIrqHigh,
     padTouchEdges, padTouchReloadsSpared, padTouchRecovery, padTouchFaultCode, padTouchFaultState, padTouchHistory, padTouchHeartbeat, padTouchWdt,
-    padTouchEmptyBus, padTouchBadHeader, padTouchChecksum, padTouchBadPackets, padTouchGestureWakes, padTouchPackets, padTouchContacts;
+    padTouchModeAcks, padTouchControllerState, padTouchEmptyBus, padTouchBadHeader, padTouchChecksum, padTouchBadPackets, padTouchGestureWakes, padTouchPackets, padTouchContacts;
 
 // The chip: Good sends a report every 10 ms, Fault the watchdog packet every 10 ms, Mute nothing.
 enum Chip { Good, Fault, Mute };
@@ -53,11 +54,24 @@ static int transfer(void *, const uint8_t *, uint8_t *rx, size_t n)
     memset(rx, chipState == Fault ? 0xfd : 0, n);
     return 0;
 }
-static bool padTouchCommand(nvt_chip &, const uint8_t *, unsigned) { pass(20); return chipState != Mute; }
+static uint64_t turnAt = ~0ull;
+static int opd2404_orient_angle() { return now >= turnAt * Ms ? 180 : 0; }
+struct Grip { uint64_t at; uint8_t command; bool ok; };
+static std::vector<Grip> grips;
+static bool loseGrip;          // the chip does not answer the next grip command
+static bool padTouchCommand(nvt_chip &, const uint8_t *bytes, unsigned length)
+{
+    const uint64_t at = now;
+    pass(20);
+    if (length != 2 || bytes[1] != 0x28) return chipState != Mute;
+    grips.push_back({at, bytes[0], chipState != Mute && !loseGrip});
+    loseGrip = false;
+    return grips.back().ok;
+}
 static int nvt_set_page(nvt_chip *, uint32_t) { return 0; }
-static int nvt_read(nvt_chip *, uint32_t, uint8_t *, unsigned) { return 0; }
+static int nvt_read(nvt_chip *, uint32_t at, uint8_t *to, unsigned) { if (at == 0x125860) *to = 0xa3; return 0; }
+#include "grip.inc"
 static int nvt_write_byte(nvt_chip *, uint32_t, uint8_t) { return 0; }
-static void padTouchNormalModes(nvt_chip &, int &power) { power = 1; }
 static unsigned resets;
 static void padTouchResetController(PadTouchWire &) { ++resets; }
 static void padTouchForward(PadTouchWire &, bool) {}
@@ -68,6 +82,7 @@ static bool padTouchLoadFirmware(nvt_chip &, uint8_t *, bool = false)
     if (failLoads) --failLoads;
     loads.push_back({at, ok, opd2404_gop_asleep()});
     pass(172);
+    loseGrip = ok && !strcmp(name, "lost");
     chipState = !ok ? Mute : brokenAfter ? Fault : Good;
     return ok;
 }
@@ -99,6 +114,9 @@ int main(int argc, char **argv)
     if (is("fault")) failLoads = 6;
     if (is("always")) brokenAfter = 1;
     if (is("off")) { failLoads = 1000; offAgain = 20000; onAgain = 40000; }     // the screen goes off while the loads fail
+    if (is("turn")) turnAt = 8000;
+    if (is("lost")) turnAt = 0;                           // held the other way round all the time
+    if (is("turnoff")) turnAt = 2000;                     // turned while the screen is off: the wake sends it
     bool ended = false;
     try { service(); } catch (End &) { ended = true; }
     assert(ended);                                              // the loop never leaves by itself
@@ -109,12 +127,17 @@ int main(int argc, char **argv)
         if (!is("off")) { if (gap > longest) longest = gap; assert(gap >= 1000); }
     }
     printf("%-7s %zu loads, longest pause %llu ms, last report %llu ms\n", name, loads.size(), (unsigned long long)longest, (unsigned long long)(lastFrame / Ms));
-    if (is("wake")) assert(loads.size() == 1 && loads[0].at >= 5500 * Ms && loads[0].at < 5700 * Ms);
+    if (is("wake") || is("turn") || is("turnoff") || is("lost")) assert(loads.size() == 1 && loads[0].at >= 5500 * Ms && loads[0].at < 5700 * Ms);
     if (is("wake10")) assert(loads.size() == 11);
     if (is("off")) assert(loads.size() > 6 && loads.back().ok);
     if (is("fault")) assert(loads.size() == 7);
     if (is("always")) assert(loads.size() >= 20 && loads.size() <= 30 && resets == 1);     // about every 2 s, for as long as it takes
     else assert(lastFrame > limit - 200 * Ms);
+    size_t good = 0;                                            // every load sends the grip zones once
+    for (const auto &l : loads) good += l.ok;
+    if (is("turn")) assert(grips.size() == 2 && grips[0].command == 0x7c && grips[1].ok && grips[1].command == 0x7b && grips[1].at < 8300 * Ms);
+    else if (is("lost")) assert(grips.size() == 3 && !grips[1].ok && grips[2].ok && grips[2].command == 0x7b && grips[2].at < grips[1].at + 1500 * Ms);
+    else assert(grips.size() == good && grips.back().command == (is("turnoff") ? 0x7b : 0x7c));
     assert(longest <= 2400);
     return 0;
 }

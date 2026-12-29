@@ -102,6 +102,8 @@ extern void opd2404_display_sleep_request(bool) __attribute__((weak_import));
 extern unsigned opd2404_sensors_report(char *, size_t) __attribute__((weak_import));
 extern int opd2404_sensors_get_hall_sleep(void) __attribute__((weak_import));
 extern void opd2404_sensors_set_hall_sleep(int) __attribute__((weak_import));
+extern int opd2404_rotate_get(void) __attribute__((weak_import));
+extern void opd2404_rotate_set(int) __attribute__((weak_import));
 extern unsigned opd2404_haptics_report(char *, size_t) __attribute__((weak_import));
 extern int opd2404_haptics_pulse(int) __attribute__((weak_import));
 extern unsigned opd2404_smc_report(char *, size_t) __attribute__((weak_import));
@@ -391,6 +393,26 @@ pad_hall_sleep SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_hall_sleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, pad_hall_sleep, "I", "OPD2404 Hall magnetic cover auto display sleep/wake (0/1)");
+
+static int
+pad_rotate SYSCTL_HANDLER_ARGS
+{
+    if (!opd2404_rotate_get || !opd2404_rotate_set) {
+        return ENODEV;
+    }
+    int on = opd2404_rotate_get();
+    int error = sysctl_handle_int(oidp, &on, 0, req);
+    if (error || !req->newptr) {
+        return error;
+    }
+    if (proc_suser(current_proc()) != 0) {
+        return EPERM;
+    }
+    opd2404_rotate_set(on);
+    return 0;
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_rotate, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, pad_rotate, "I", "OPD2404 the picture turns with the tablet (0/1)");
 
 static int
 pad_haptics_status SYSCTL_HANDLER_ARGS

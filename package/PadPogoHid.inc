@@ -609,12 +609,14 @@ static void removeWirelessCover()
     OSSafeReleaseNULL(wirelessCover);
 }
 
+extern "C" bool opd2404_cover_wired(void) { return __atomic_load_n(&wiredCoverAttached, __ATOMIC_RELAXED); }
+
 extern "C" void opd2404_cover_wired_state(bool attached)
 {
     IOLock *lock = __atomic_load_n(&wirelessCoverLock, __ATOMIC_ACQUIRE);
     if (!lock) return;
     IOLockLock(lock);
-    wiredCoverAttached = attached;
+    __atomic_store_n(&wiredCoverAttached, attached, __ATOMIC_RELAXED);
     if (attached) removeWirelessCover();
     IOLockUnlock(lock);
 }

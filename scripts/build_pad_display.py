@@ -484,6 +484,10 @@ def main():
     }"""),
             ("        if(held){swapInfoWrite=(swapInfoWrite+1)%kSwapInfoRing;return kIOReturnSuccess;}",
              "        padNotifyRelbuf(swapID, padSwapTs);\n        if(held){swapInfoWrite=(swapInfoWrite+1)%kSwapInfoRing;return kIOReturnSuccess;}"),
+            # QuartzCore reads the display's container from this property. A sensor service with the same kUSBContainerID belongs to the display:
+            # WindowServer turns the picture for the orientation sensor (PadSensorHid.inc) only then.
+            ('            setProperty("IOMFBUUID",text);',
+             '            setProperty("IOMFBUUID",text);\n            setProperty("DisplayContainerID",text);'),
             ("        IOService::registerService(options);native_legacy_registration_observed(this);",
              "        setProperty(\"SupportRelbufInfoCb\", 1ULL, 32);\n        IOService::registerService(options);native_legacy_registration_observed(this);"),
             ("    void publishOneLayer() {\n"

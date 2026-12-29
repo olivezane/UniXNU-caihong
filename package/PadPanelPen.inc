@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#include "PadOrient.h"
+extern "C" int opd2404_orient_angle(void) __attribute__((weak_import));
 // The integrated NT36532 digitizer has its own pen transducer beside the fingers.
 class PadPanelPen : public PadTouchPointer {
     OSDeclareDefaultStructors(PadPanelPen)
@@ -41,6 +43,7 @@ public:
             __atomic_add_fetch(&reports, 1u, __ATOMIC_RELAXED);
         } else __atomic_add_fetch(&errors, 1u, __ATOMIC_RELAXED);
     }
+    bool inRange() const { return last[1] != 0; }
     void leaveRange() {
         if (!last[1]) return;
         const uint8_t lift[] = {1, 0, last[2], last[3], last[4], last[5], 0, 0, 0, 0};
@@ -86,9 +89,14 @@ extern "C" void opd2404_pen_frame(const uint8_t *p)
     if (x >= 21200 || y >= 30000 || pressure >= 16384 ||
         tiltX < -60 || tiltX > 60 || tiltY < -60 || tiltY > 60) return;
     const unsigned desktopY = 21199 - x;
+    // SkyLight turns the position with the picture, not the lean. The angle stays while the pen is near.
+    static int angle = 0;
+    if (!panelPen->inRange()) angle = opd2404_orient_angle ? opd2404_orient_angle() : 0;
+    int leanX = tiltY, leanY = -tiltX;
+    padOrientLean(angle, leanX, leanY);
     const uint8_t flags = uint8_t(2 | (pressure != 0) | ((p[11] & 3) << 2));
     const uint8_t report[] = {1, flags, uint8_t(y), uint8_t(y >> 8),
-        uint8_t(desktopY), uint8_t(desktopY >> 8), p[6], p[5], uint8_t(tiltY), uint8_t(-tiltX)};
+        uint8_t(desktopY), uint8_t(desktopY >> 8), p[6], p[5], uint8_t(leanX), uint8_t(leanY)};
     panelPen->publish(report);
 }
 

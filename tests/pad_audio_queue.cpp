@@ -18,6 +18,9 @@ extern "C" {
 }
 #include "PadAudioAbi.h"
 #include "PadAudioQueue.h"
+#include "PadOrient.h"
+static int angle;
+static int opd2404_orient_angle() { return angle; }
 struct Region {}; struct GeniI2c {}; struct IOLock {}; struct IOSimpleLock {};
 struct IOBufferMemoryDescriptor {}; struct IOMemoryMap {};
 template <class T> struct OSSharedPtr { T *p = nullptr; };
@@ -70,11 +73,13 @@ static void play(uint32_t token)
     const auto *dp = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kDpOffset + token % kDpSlots * kDpSlotStride);
     const auto *hph = reinterpret_cast<const int16_t *>(gAudio.bufferVa + kHphOffset + token % kHphSlots * kHphSlotStride);
     auto at = [&](unsigned i, unsigned side) -> int {
-        return stream == PadAudioClkDp ? dp[2 * i + side] : stream == PadAudioClkHph ? hph[2 * i + side] : wide[8 * i + side] >> 16;
+        return stream == PadAudioClkDp ? dp[2 * i + side] : stream == PadAudioClkHph ? hph[2 * i + side] : wide[8 * i + (angle >= 180 ? 1 - side : side)] >> 16;
     };
     Heard h{now, false, true, at(0, 0)};
     for (unsigned i = 0; i < kPeriodFrames; ++i) {
         const int l = at(i, 0), r = at(i, 1);
+        if (stream == PadAudioClkSpeaker) assert(wide[8 * i + 2] == wide[8 * i] && wide[8 * i + 6] == wide[8 * i] &&
+            wide[8 * i + 3] == wide[8 * i + 1] && wide[8 * i + 5] == wide[8 * i + 1]);
         if (l || r) h.sound = true;
         if (l + r != Sum || (i && l != at(i - 1, 0) % Range + 1)) h.clean = false;
     }
@@ -84,6 +89,7 @@ int main(int argc, char **argv)
 {
     assert(argc == 3);
     const char *name = argv[1];
+    if (!strcmp(name, "turned")) angle = 180;         // only the speakers change sides
     const bool dp = !strcmp(argv[2], "dp"), hph = !strcmp(argv[2], "hph");
     assert(dp || hph || !strcmp(argv[2], "speaker"));
     stream = dp ? PadAudioClkDp : hph ? PadAudioClkHph : PadAudioClkSpeaker;
@@ -145,7 +151,7 @@ int main(int argc, char **argv)
     printf("%-7s %-8s heard %llu, bad %llu..%llu ms, lost %u, stale %u, again %u\n", argv[2], name, (unsigned long long)sounds, (unsigned long long)firstBad,
            (unsigned long long)lastBad, gAudio.lostDone, gAudio.staleDone, gAudio.resyncs);
     assert(heard.back().at >= now - 20 * Ms && heard.back().sound && queue.count == kInFlight);
-    if (is("clean") || is("one") || is("spread")) assert(!firstBad && !gAudio.resyncs);
+    if (is("clean") || is("turned") || is("one") || is("spread")) assert(!firstBad && !gAudio.resyncs);
     if (is("one")) assert(gAudio.lostDone == 1);
     if (is("spread")) assert(gAudio.lostDone == 10);
     if (is("four")) { assert(gAudio.resyncs == 1 && gAudio.lostDone == 4 && lastBad < 3000 + 1200); }

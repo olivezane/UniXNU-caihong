@@ -6,12 +6,15 @@ import unittest
 from pathlib import Path
 
 DEVICE = Path(__file__).resolve().parent.parent
-CASES = ("wake", "wake10", "fault", "always", "off")
+CASES = ("wake", "wake10", "fault", "always", "off", "turn", "turnoff", "lost")
 # Changes that undo one part, and a case that must see each.
 MUTATIONS = (
     ("gives up after three", "if (retry.due(mach_absolute_time())) {", "if (retry.failures < 3 && retry.due(mach_absolute_time())) {", "wake10"),
     ("waits for an interrupt", "                    retry.failed(mach_absolute_time());\n", "", "fault"),
     ("loads while the screen is off", "                retry.asleep();\n", "", "off"),
+    ("grip zones do not follow", "if (!asleep && !consecutiveWdt && padTouchFollowPicture(chip)) {", "if (false) {", "turn"),
+    ("grip command to a sleeping chip", "if (!asleep && !consecutiveWdt && padTouchFollowPicture(chip)) {", "if (padTouchFollowPicture(chip)) {", "turnoff"),
+    ("a lost grip command after a load", "    padTouchGripAngle = -1;  ", "    ", "lost"),
     ("no pause", "                    retry.count(mach_absolute_time());\n", "", "wake10"),
 )
 
@@ -25,6 +28,7 @@ class TouchRetry(unittest.TestCase):
         start = text.index("    unsigned consecutiveWdt = 0, serviced = 0;")
         end = text.index("    opd2404_digitizer_reset();\n    __atomic_store_n(&padTouchBusState, 5u", start)
         (stage / "loop.inc").write_text(text[start:end])
+        (stage / "grip.inc").write_text(text[text.index("static int padTouchGripAngle;"):text.index("static void padRunTouchWire(")])
         subprocess.run(["clang++", "-std=gnu++20", "-w", "-g", "-O1", "-fsanitize=address,undefined", f"-I{stage}", f"-I{DEVICE / 'package'}",
                         DEVICE / "tests/pad_touch_retry.cpp", "-o", stage / "retry"], check=True)
         return stage / "retry"

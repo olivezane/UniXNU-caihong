@@ -1322,6 +1322,7 @@
     "__ZN17IOHIDEventService9copyEventEjP10IOHIDEventj": "0xfffffe000ab643e4",
     "__ZN10IOHIDEvent16temperatureEventEyij": "0xfffffe000ab6fa28",
     "__ZN10IOHIDEvent10powerEventEyxjjj": "0xfffffe000ab70360",
+    "__ZN10IOHIDEvent16orientationEventEyjj": "0xfffffe000ab70a94",
     "__ZN10IOHIDEvent13setFixedValueEjij": "0xfffffe000ab767bc",
     "__ZN17IOHIDEventServiceC2EPK11OSMetaClass": "0xfffffe000ab5e9a0"
   },

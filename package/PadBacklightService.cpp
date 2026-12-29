@@ -38,6 +38,7 @@ constexpr uint32_t kMaxNits = 500u;
 constexpr uint32_t kMaxLevel = 2047u;
 constexpr uint32_t kAndroidMaxManualLevel = 1798u; // sys.oplus.multibrightness (600.2 nits)
 constexpr uint32_t kStepMs = 16u;
+constexpr uint32_t kRetries = 3u, kRetryMs = 50u;    // a write that failed
 
 // Calibrated 1:1 mapping between macOS corebrightnessd brightness-nits (16.16 fixed-point,
 // observed with Lmin=2 / Lmid=140 / Lmax=500 across DisplayServices slider 0.00..1.00) and
@@ -145,6 +146,9 @@ class PadBacklightService : public IOService {
     uint64_t period = 0;
     uint32_t cap = kMaxLevel;
     IOTimerEventSource *capTimer = nullptr;
+    IOTimerEventSource *retryTimer = nullptr;
+    uint32_t tries = 0;         // how often the present level was written again
+    bool failed = false;        // the last write
 
     static inline const OSMetaClass *gAppleClass = nullptr;
     static inline bool gImpersonating = false;
@@ -239,12 +243,26 @@ class PadBacklightService : public IOService {
         cal->release();
     }
 
+    // A new level, also each step of a fade: it has all its tries again.
     void applyHardwareLevel(uint32_t next) {
+        level = next;
+        tries = 0;
+        writeLevel();
+    }
+
+    void writeLevel() {
         // macOS keeps the level it asked for; only the light is lowered.
-        const int rc = opd2404_backlight_set_level(next < cap ? next : cap);
+        const int rc = opd2404_backlight_set_level(level < cap ? level : cap);
         opd2404_backlight_service_stats[5] = rc;
         opd2404_backlight_service_stats[6] = opd2404_backlight_service_stats[6] + 1;
-        level = next;
+        // The bus was busy or the chip did not answer: without another write the light keeps the old level until the slider moves.
+        failed = rc != 0;
+        if (failed && retryTimer && tries < kRetries) { ++tries; retryTimer->setTimeoutMS(kRetryMs); }
+    }
+
+    static void retryStep(OSObject *owner, IOTimerEventSource *) {
+        PadBacklightService *self = static_cast<PadBacklightService *>(owner);
+        if (self && self->failed) self->writeLevel();
     }
 
     static void capStep(OSObject *owner, IOTimerEventSource *sender) {
@@ -302,6 +320,8 @@ public:
         fadeTimer = IOTimerEventSource::timerEventSource(this, &PadBacklightService::fadeStep);
         if (!loop || !requestTimer || !fadeTimer) return false;
         if (loop->addEventSource(requestTimer) || loop->addEventSource(fadeTimer)) return false;
+        retryTimer = IOTimerEventSource::timerEventSource(this, &PadBacklightService::retryStep);
+        if (retryTimer && loop->addEventSource(retryTimer) != kIOReturnSuccess) OSSafeReleaseNULL(retryTimer);
         capTimer = IOTimerEventSource::timerEventSource(this, &PadBacklightService::capStep);
         if (capTimer && loop->addEventSource(capTimer) != kIOReturnSuccess) OSSafeReleaseNULL(capTimer);
 

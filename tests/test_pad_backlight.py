@@ -37,6 +37,31 @@ class Backlight(unittest.TestCase):
             with self.subTest(what):
                 self.assertNotEqual(self.run_with((old, new)).returncode, 0)
 
+    def run_service(self, mutation=None):
+        text = (DEVICE / "package/PadBacklightService.cpp").read_text()
+        body = text[text.index("    void applyHardwareLevel(uint32_t next) {"):text.index("    static void requestFired(")]
+        if mutation:
+            assert body.count(mutation[0]) == 1, mutation
+            body = body.replace(*mutation)
+        numbers = "".join(line + "\n" for line in text.split("\n") if line.startswith(("constexpr uint32_t kRetries", "constexpr uint32_t kStepMs", "constexpr uint32_t kCapStep")))
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            (stage / "numbers.inc").write_text(numbers)
+            (stage / "service.inc").write_text(body)
+            subprocess.run(["clang++", "-std=c++17", "-w", "-fsanitize=address,undefined", f"-I{stage}",
+                            DEVICE / "tests/pad_backlight_retry.cpp", "-o", stage / "retry"], check=True)
+            return subprocess.run([stage / "retry"], capture_output=True, text=True, timeout=60)
+
+    def test_failed_write(self):
+        """A write that fails is tried again three times, and every new level, also each step of a fade, has all three."""
+        run = self.run_service()
+        self.assertEqual(run.returncode, 0, run.stderr[-800:])
+        for what, old, new in (("a fade uses up the tries", "        tries = 0;\n", ""),
+                               ("never again", "retryTimer->setTimeoutMS(kRetryMs);", ""),
+                               ("without end", "tries < kRetries", "true")):
+            with self.subTest(what):
+                self.assertNotEqual(self.run_service((old, new)).returncode, 0)
+
     def test_stock_value(self):
         """2 in both places of the stock firmware; skipped without the extracted files."""
         stock = DEVICE / ".cache/stock-17.0.0.101"

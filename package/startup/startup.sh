@@ -25,6 +25,11 @@ if [ -f "$app/Contents/MacOS/Fastboot" ] && [ "$version" != "$(cat "$have" 2>/de
     fi
 fi
 
+# The picture turns with the tablet when this file is there: sudo touch /private/var/db/org.unixnu.auto-rotate
+if [ -f "$root/private/var/db/org.unixnu.auto-rotate" ]; then
+    sysctl -w hw.opd2404_rotate=1 >/dev/null 2>&1 && echo "the picture turns with the tablet"
+fi
+
 # The kernel reads the reason a few seconds after the storage is there, long before this runs.
 tries=0
 while reason=$(sysctl -n hw.opd2404_last_reset 2>/dev/null); [ -z "$reason" ] || [ "$reason" = pending ]; do

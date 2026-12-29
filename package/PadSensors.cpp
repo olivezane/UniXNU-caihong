@@ -22,6 +22,8 @@
 #include <pexpert/pexpert.h>
 #include <string.h>
 
+#include "PadOrient.h"
+
 extern "C" {
 typedef void (*Opd2404AdspStateFn)(void *ctx, int up);
 typedef void (*Opd2404AdspRxFn)(void *ctx, const uint8_t *data, uint32_t length);
@@ -38,6 +40,9 @@ unsigned opd2404_fastrpc_report(char *out, size_t room) __attribute__((weak_impo
 void opd2404_als_hid_update(int32_t mlux) __attribute__((weak_import));
 void opd2404_als_hid_stats(uint32_t *started, uint32_t *reports, uint32_t *errors,
                            uint32_t *gets, uint32_t *sets, uint32_t *lastMlux) __attribute__((weak_import));
+bool opd2404_orientation_hid_publish(int angle) __attribute__((weak_import));
+bool opd2404_cover_wired(void) __attribute__((weak_import));
+bool opd2404_gop_asleep(void) __attribute__((weak_import));
 }
 
 namespace {
@@ -625,6 +630,29 @@ void decodeSuidEvent(const uint8_t *buf, uint32_t len)
     }
 }
 
+// The picture turns with the tablet, once hw.opd2404_rotate is 1 (PadOrient.h). macOS turns the picture and the positions of fingers and pen by
+// itself; the lean of the pen, the grip zones and the speakers follow opd2404_orient_angle(). All of this runs in sensorsThread.
+volatile int32_t gRotate = 0;               // the switch
+volatile int32_t gAngle = 0;                // what macOS was told
+PadOrient gOrient;
+bool gOrientStarted = false;
+
+void orientTick(uint64_t now)
+{
+    const bool on = __atomic_load_n(&gRotate, __ATOMIC_ACQUIRE) != 0;
+    if ((!on && !gOrientStarted) || !opd2404_orientation_hid_publish) return;
+    if (!on || (opd2404_cover_wired && opd2404_cover_wired())) padOrientReset(gOrient, now);
+    if (gOrientStarted && gOrient.shown == __atomic_load_n(&gAngle, __ATOMIC_RELAXED)) return;
+    if (opd2404_gop_asleep && opd2404_gop_asleep()) return;     // turns when the display is on again
+    static uint64_t nextMs = 0;
+    if (now < nextMs) return;
+    nextMs = now + 1000ULL;                 // when it fails
+    if (!opd2404_orientation_hid_publish(gOrient.shown)) return;
+    nextMs = 0;
+    gOrientStarted = true;
+    __atomic_store_n(&gAngle, gOrient.shown, __ATOMIC_RELEASE);
+}
+
 void decodeStdSensorEvent(unsigned idx, const uint8_t *buf, uint32_t len)
 {
     auto &s = gSens.sens[idx];
@@ -664,6 +692,8 @@ void decodeStdSensorEvent(unsigned idx, const uint8_t *buf, uint32_t len)
         s.dataCount = cnt;
         s.events++;
         s.lastMs = nowMs();
+        if (idx == kSensAccel && cnt >= 3u && __atomic_load_n(&gRotate, __ATOMIC_ACQUIRE))
+            (void)padOrientSample(gOrient, s.valMilli[0], s.valMilli[1], s.valMilli[2], s.lastMs);
         if (idx == kSensAls && opd2404_als_hid_update) {
             static int32_t lastPushedMlux = -1;
             static uint64_t lastPushMs = 0;
@@ -1057,6 +1087,7 @@ void sensorsThread(void *, wait_result_t)
             pollHallGpio();
             nextHallMs = now + 50ULL;
         }
+        orientTick(now);
         // Keep AppleHIDALSService primed if PadAlsHid started after the initial ALS sample
         if (gSens.sens[kSensAls].events && opd2404_als_hid_update && opd2404_als_hid_stats) {
             static uint64_t nextAlsSyncMs = 0;
@@ -1123,6 +1154,10 @@ extern "C" void opd2404_sensors_set_hall_sleep(int enable)
     __atomic_store_n(&gSens.hallSleepEnabled, enable ? 1 : 0, __ATOMIC_RELEASE);
 }
 
+extern "C" int opd2404_orient_angle(void) { return __atomic_load_n(&gAngle, __ATOMIC_ACQUIRE); }
+extern "C" int opd2404_rotate_get(void) { return __atomic_load_n(&gRotate, __ATOMIC_ACQUIRE); }
+extern "C" void opd2404_rotate_set(int on) { __atomic_store_n(&gRotate, on ? 1 : 0, __ATOMIC_RELEASE); }
+
 extern "C" unsigned opd2404_sensors_report(char *out, size_t room)
 {
     const int32_t st = gSens.stage;
@@ -1163,6 +1198,11 @@ extern "C" unsigned opd2404_sensors_report(char *out, size_t room)
         gSens.sens[kSensHall].valMilli[0], gSens.sens[kSensHall].status);
     if (n <= 0 || static_cast<size_t>(n) >= room) return 0;
     size_t pos = static_cast<size_t>(n);
+    if (pos + 64 < room) {
+        const int w = snprintf(out + pos, room - pos, "  rotate: on=%d angle=%d held=%d hid=%u\n",
+                               opd2404_rotate_get(), opd2404_orient_angle(), gOrient.wanted, gOrientStarted ? 1u : 0u);
+        if (w > 0 && static_cast<size_t>(w) < room - pos) pos += static_cast<size_t>(w);
+    }
     if (opd2404_als_hid_stats && pos + 64 < room) {
         uint32_t stHid = 0, reps = 0, errs = 0, gets = 0, sets = 0, mlux = 0;
         opd2404_als_hid_stats(&stHid, &reps, &errs, &gets, &sets, &mlux);

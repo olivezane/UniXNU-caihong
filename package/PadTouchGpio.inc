@@ -213,6 +213,8 @@ extern "C" void opd2404_digitizer_reset(void);
 extern "C" bool opd2404_digitizer_wake_gesture(void);
 extern "C" unsigned opd2404_digitizer_report(char *, size_t);
 extern "C" bool opd2404_gop_asleep();
+#include "PadOrient.h"
+extern "C" int opd2404_orient_angle(void) __attribute__((weak_import));
 
 static bool padTouchValidFirmware(const uint8_t *info, uint8_t version = 0x1d)
 {
@@ -307,21 +309,40 @@ static bool padTouchCommand(nvt_chip &chip, const uint8_t *bytes, unsigned lengt
     return !reply;
 }
 
+static int padTouchGripAngle;       // the angle whose grip zones the chip has, -1: not known
+
+static int padTouchAngle() { return opd2404_orient_angle ? opd2404_orient_angle() : 0; }
+
+// The zones along the edges where a resting hand does not count follow the picture. True: a command was sent.
+static bool padTouchFollowPicture(nvt_chip &chip)
+{
+    static uint64_t next;
+    const int angle = padTouchAngle();
+    if (angle == padTouchGripAngle || mach_absolute_time() < next) return false;
+    const uint8_t cmd[] = {padOrientGrip(angle), 0x28};
+    if (padTouchCommand(chip, cmd, sizeof(cmd))) padTouchGripAngle = angle;
+    clock_interval_to_deadline(1, kSecondScale, &next);
+    return true;
+}
+
 static void padTouchNormalModes(nvt_chip &chip, int &appliedPower)
 {
     struct Command { uint8_t bytes[3], length; };
     // Defaults actually sent to this landscape Huaxing panel on stock boot.
     const int online = __atomic_load_n(&padTouchCharger, __ATOMIC_ACQUIRE);
-    const Command commands[] = {{{0x7c, 0x28, 0}, 2}, {{uint8_t(online ? 0x53 : 0x51), 0, 0}, uint8_t(online >= 0)},
+    const int angle = padTouchAngle();
+    const Command commands[] = {{{padOrientGrip(angle), 0x28, 0}, 2}, {{uint8_t(online ? 0x53 : 0x51), 0, 0}, uint8_t(online >= 0)},
         {{0x7e, 0, 0}, 1}, {{0x7f, 0x0d, 0xff}, 3}, {{0x7f, 0x0c, 0xff}, 3},
         {{0x7f, 0x11, 0}, 2}, {{0x7f, 0x07, 0}, 2}};
     uint32_t acks = 0;
     appliedPower = -1;
+    padTouchGripAngle = -1;     // the firmware was just loaded: without an answer padTouchFollowPicture sends it again
     __atomic_store_n(&padTouchModeAcks, acks, __ATOMIC_RELAXED);
     for (const auto &cmd : commands) {
         if (!cmd.length) continue;
         if (!padTouchCommand(chip, cmd.bytes, cmd.length)) break;
         if (cmd.bytes[0] == 0x53 || cmd.bytes[0] == 0x51) appliedPower = online;
+        if (&cmd == commands) padTouchGripAngle = angle;
         __atomic_store_n(&padTouchModeAcks, ++acks, __ATOMIC_RELAXED);
     }
     uint8_t status = 0;
@@ -447,6 +468,10 @@ static void padRunTouchWire(const TouchTransport &s)
             const uint8_t cmd = online ? 0x53 : 0x51;
             if (padTouchCommand(chip, &cmd, 1)) appliedPower = online;
             clock_interval_to_deadline(1, kSecondScale, &nextPowerAttempt);
+            if (nvt_set_page(&chip, 0x125800)) break;
+            memset(scratch, 0, sizeof(scratch));
+        }
+        if (!asleep && !consecutiveWdt && padTouchFollowPicture(chip)) {
             if (nvt_set_page(&chip, 0x125800)) break;
             memset(scratch, 0, sizeof(scratch));
         }

@@ -20,6 +20,7 @@ public:
     static IOHIDEvent *temperatureEvent(uint64_t timeStamp, IOFixed temperature, IOOptionBits options = 0);
     static IOHIDEvent *powerEvent(uint64_t timeStamp, int64_t measurement, uint32_t type,
                                   uint32_t subType = 0, IOOptionBits options = 0);
+    static IOHIDEvent *orientationEvent(uint64_t timeStamp, uint32_t orientationType, IOOptionBits options = 0);
     void setFixedValue(uint32_t field, IOFixed value, IOOptionBits options = 0);
 };
 
