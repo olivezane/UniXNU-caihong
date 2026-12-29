@@ -34,6 +34,7 @@
 | Apple 账号和 iCloud | `pad_adt_identity.py`、`private/opd2404-apple-identity.json` | 机型沿用 Mac17,11，每台平板一个固定的序列号和 MLB。ECID 不变，钥匙串和 Wi-Fi 地址因此不变 |
 | 系统名报 `Mac OS X` | `opd2404-os-name-view.patch`、附加包 `coreos/` | 苹果服务器对 `macOS` 返回 503。BuildID 写死为 26C91 的，换版本要改 |
 | 不报处理器频率 | `opd2404-no-cpu-frequency.patch` | 2026-12-27 已刷入，核对过：内核对 `hw.cpufrequency` 和 `hw.busfrequency` 回答“没有”（errno 2）。`hw.cpufrequency`（连同 `_min`、`_max`）和 `hw.busfrequency` 原来都是 0（2026-12-27 在平板上读到）；苹果芯片的正式版内核没有这几项，现在也这样回答。参考项目说有的安装程序见到 0 会拒绝安装，本机没有遇到过。关：从 `patches/xnu/edge-series` 删掉这一行 |
+| 认识 macOS 27 的“占用者提示”（0x200） | `patches/xnu/opd2404-kqueue-owner-probe.patch` | **没有上机验证。** 针对 `locationd`、`mds_stores` 的崩溃（见 `HANDOFF.md` 的“小问题”）。26C91 的 libdispatch 1605.60.5 在 `_dispatch_event_loop_wait_for_ownership`（0x1855c56a0）确实发 0x388，其中 0x200 是新的；我们的内核是 macOS 26 的，不认识，把询问当成唤醒留了下来。补丁照 26C91 自己的内核（xnu-13432.61.2）重写：不留记录、不报错、不唤醒；没有占用者也没有服务线程时，把查到的线程暂记为占用者，让它得到等待者的优先级；普通的线程请求一来就撤销暂记。各处地址写在补丁开头。没有用 GuangYiDing `2e9f51f` 的写法（只丢掉询问，占用者得不到优先级）；这个标志最早由 yzddmr6 找到。测试 `tests/test_pad_kqueue_owner_hint.py` 运行内核里的真实函数。关：从 `patches/xnu/edge-series` 去掉这一行 |
 | 程序用短路径启动 | `opd2404-exec-firmlink-path.patch` | 否则 Firefox 的网页进程读不了自己的文件 |
 | 沙盒里可加载显卡驱动 | `upstream-macos-gpu-bundles-sandbox-map.patch` | 官方补丁，原样。Safari 靠它用上显卡。关：`gpu-bundle-mmap=0`。UniXNU 更新后可删 |
 | 占位服务 | `unixnu-absentd`（`stage_pad_dualmode.py --absentd`） | 让 `mobileactivationd`、`cryptexd` 不再每 10 秒重试。它每次开机的崩溃报告是正常的 |
@@ -90,6 +91,7 @@
 | 启动音频处理器 | `PadAdsp.cpp`、`PadAdspFirmware.*` | 电量、充电、扬声器都靠它。固件每次从平板的 `modem_b` 读 |
 | 音量 | `PadAudioPlugIn.c`、`PadAudioLoudness.h` | 范围到 -63.5 dB，初始一半，重启后保留；50% 以上最多加 6 dB，带限幅 |
 | 麦克风断音 | `PadAudioPlugIn.c` | 输入等 1440 帧，原来 192 |
+| 音频处理器丢了“播完”的通知，扬声器自己恢复 | `PadAudioQueue.h`、`PadAudio.cpp` | **没有上机验证。** 原来每丢一次就少一个缓冲区，丢满 4 次就没有声音，到下次重新开始播放才恢复。现在按编号核对：后面的编号到了，前面丢的也算播完，声音不断；1 秒没有任何通知，或发送全被拒绝，就清空重来，断约 1 秒。原厂依据：`libar-gsl.so` 等缓冲区播完的时限是 1000 ms（0x34424），通知里同一个字段就是缓冲区编号（0x37acc）。DisplayPort 和耳机输出没有改，仍是旧做法。测试 `tests/test_pad_audio_queue.py` 运行真实的函数。看音频状态里的 `resync=`、`lost=`、`stale=` |
 | 照片颜色、曝光、噪点 | `PadCameraPicture.h` | 代替他的换算、曝光和白平衡。测试 `tablet_camera_mic.sh` |
 | 偶尔没有摄像头 | `PadCamera.cpp`、`PadVirtualUvc.cpp` | 来自旧移植 |
 | 1920x1080 | `convertLarge` | **未上机。** 关：`opd2404-camera-1080=0` |
@@ -109,6 +111,7 @@
 | 触摸启动逐步写盘 | `PadUfsBootTrace.inc` 的 `opd2404_touch_step` | 12-26 有效：指出停在第 31 步。只在第一次设置时写，约 15 次 |
 | 背光改共用时钟时拿锁 | `PadBacklight.cpp`、`PadTouchTransport.cpp` | 已随触摸驱动上机，没单测并发。否则可能抹掉别的驱动刚打开的时钟 |
 | 熄屏时不多装一次触摸固件 | `PadTouchTransport.cpp` | 两次亮屏后很快能滑动，未读到 `reloads_spared` 数值 |
+| 触摸固件装失败后一直重试 | `PadTouchRetry.h`、`PadTouchGpio.inc` | **没有上机验证。** 原来连续失败 3 次就不再装，触摸要到下次熄屏再亮屏才恢复；亮屏时出错后装失败、芯片又不再发中断，则一次都不会重试。现在第一次失败后等 1 秒，以后每 2 秒一次，不限次数，熄屏时不装。原厂依据：`oplus_bsp_tp_nt36532_noflash.ko` 的 `nvt_esd_handle`（0x3ca4，超过 2000 ms 没有中断就 `nvt_reset` 重装）、`oplus_bsp_tp_common.ko` 的 `esd_handle_func`（每次都重新排队）、`live.dts` 的 `esd_handle_support`。正常亮屏照旧只装一次。测试 `tests/test_pad_touch_retry.py` 运行真实的循环，旧代码五例有四例失败。看 `hw.opd2404_input_status` 的 `resume_errors=` |
 
 ## 待机、充电和 USB
 

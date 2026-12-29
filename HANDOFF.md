@@ -138,7 +138,7 @@
 ### 5. 小问题
 
 - 键盘的蓝牙连接见第 4 个问题；Wi-Fi 不自动连接见第 3 个问题（12-26 22:45 那次晚连也是它）。
-- `locationd` 有时在开机头几秒崩溃一次（`EXC_ARM_PAC_FAIL`，`_dispatch_lane_serial_drain`），系统会马上重开它。12-25 22:04、12-26 22:49、12-26 23:55 各一次，镜像不同，和时钟的改动无关。原因没查。 12-23 到 12-27 一共 13 份报告，类型不全一样（`EXC_BREAKPOINT` 和 `EXC_BAD_ACCESS` 都有）；12-27 15:17 这次是 libdispatch 的“Unexpected error from kevent”。`mds_stores` 同期有 4 份，都是 `EXC_BREAKPOINT`，最近一次是在 `dispatch_sync` 里等自己的队列。都会自己重开。
+- `locationd` 有时在开机头几秒崩溃一次（`EXC_ARM_PAC_FAIL`，`_dispatch_lane_serial_drain`），系统会马上重开它。12-25 22:04、12-26 22:49、12-26 23:55 各一次，镜像不同，和时钟的改动无关。原因没查。 12-23 到 12-27 一共 13 份报告，类型不全一样（`EXC_BREAKPOINT` 和 `EXC_BAD_ACCESS` 都有）；12-27 15:17 这次是 libdispatch 的“Unexpected error from kevent”。`mds_stores` 同期有 4 份，都是 `EXC_BREAKPOINT`，最近一次是在 `dispatch_sync` 里等自己的队列。都会自己重开。12-29 从 26C91 的 libdispatch 和内核里读出了原因（内核不认识 0x200，留下多余的唤醒；报告里的 `0x2800060002` 是删除等待者时内核答“没有”），与两份报告相符，但没有在平板上重现过。已照苹果内核加了补丁（`opd2404-kqueue-owner-probe.patch`），没有上机验证。以后装了新镜像，看 `/Library/Logs/DiagnosticReports/` 里还有没有新的 `locationd`、`mds_stores` 报告；12-23 到 12-27 有 13 份 `locationd`、4 份 `mds_stores`，可以拿来比。
 - 亮屏后触摸要等固件重装：旧的引脚方式约 4 秒，其中重装固件 3.1 秒；现在装的是 DMA 版，启动时主固件加载 172 ms。机主用 `log-steps` 实测两次唤醒都很快能滑动。`log-steps` 第 5 分钟累计 7890 次传输，失败 0 次，`resumes=2 resume_errors=0 reloads_spared=2`。最近一次固件加载 173 ms，未测从按键到能滑动的总耗时。
 - 连续快速跳转 4K 视频时，Firefox 最多占 5.9 GB，停下后会放掉。推断是它自己还拿着画面。
 - 插着充电器时手动选“睡眠”是否安全没有查清：充电驱动在睡眠时不运行。
@@ -178,7 +178,9 @@
 
 ## 等着上机试的
 
-下面这些都在现在装的镜像里，不用另找镜像。
+**`out/candidates/20261229-queue-touch-speaker-2/`（12-29 编好，没有启动过，没有刷写）：** `ram-boot.img` `4d32d88f…`，`userdata-boot.img` `a9acf329…`。比已装的多三处：队列询问的内核补丁、触摸固件一直重试、扬声器自己恢复（见 [CHANGES.md](CHANGES.md)）。电脑上的测试和镜像检查都通过。平板能用时先从内存启动：进桌面，放一段声音，锁屏再亮屏两次后摸屏幕，再看音频状态的 `resync=`、`lost=`、`stale=`（正常应为 0，刚重新播放时 `stale` 可以有几次）和 `resume_errors=`（正常 0）。
+
+下面表里这些都在现在装的镜像里，不用另找镜像。
 
 步骤：内存启动 → 摸屏幕、锁屏再亮屏两次、前后各拍一张、放一段视频、合套几分钟再打开 → 从首轮采样起至少再等 10 分钟（从内存启动算，预留 13 分钟） → 同意用 SSH 后运行 `scripts/tablet_logs.sh`，它会指出哪项没有生效。
 
@@ -363,6 +365,13 @@
 ## 可以参考的项目
 
 - [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（主体 BSD-2-Clause-Patent，用前看文件头）：一加平板 2 Pro，也基于 UniXNU。Apple 账号和沙盒解码的思路来自它。它把定时查询改成中断，亮屏静置约 3.9 W。
+- [xin1104/oneplus-pad-pro-macos](https://github.com/xin1104/oneplus-pad-pro-macos)（主体 BSD-2-Clause-Patent，`patches/xnu/` 是 APSL，Iris 里有 GPL-2.0 文件，用前看文件头）：同一型号平板，也从 v519 出来，系统是 26C62。12-29 看过。
+  - **只看 `e8192188`（v0.6.60，12-28）和更早的代码。** 下一次提交 `1b324608` 并入了 breezeczz 的 v559，我们的规则是不打开 v519 以后的内容。它的 `NOTICE` 说 v559 仍是旧许可证，没有核对。之后的只读了提交说明和文档。
+  - 已照做，没有上机验证：`locationd`、`mds_stores` 崩溃的内核修复。macOS 27 的 libdispatch 等队列前会用新标志（`EVFILT_WORKLOOP` 的 0x200）问谁占着队列，内核不认识，当成唤醒留了下来。26C91 确实发这个标志。它 `e8192188` 里的写法会临时记下占用者但不撤销，可能让程序一直停住；GuangYiDing 仓库 `2e9f51f` 的写法只丢掉询问。苹果的内核两样都做：暂记占用者，线程请求一来就撤销，所以照苹果的写，见 [CHANGES.md](CHANGES.md)。
+  - 教训：别人的补丁对系统行为的解释也要对照苹果自己的文件。`out/build/ipsw/26C91/` 里就有：`kernelcache.decompressed` 是 26C91 的内核，`141-78703-092.dmg` 里有 `dyld_shared_cache`。后者用 LZBITMAP 压缩，`7z` 只会写出空文件；用 `.cache/ipsw-3.1.763/bin/ipsw explore` 进到 `System/Library/dyld` 按 `x`（约 7 GB），再用 `ipsw dyld extract`。取出的 libdispatch 和内核留在 `.cache/macos-26C91/dispatch/`。
+  - 触摸：亮屏后重装固件连续失败 3 次，`PadTouchGpio.inc` 就只剩等待，触摸要到下次熄屏再亮屏才恢复（读代码得到，本机没见过）。它改成不限次数、间隔 200 到 2000 毫秒重试（`d62de459`，在 `1b324608` 之后，只读了说明）。已改，间隔照原厂，没有上机验证。
+  - 扬声器：`PadAudio.cpp` 每丢一次“播完”的通知就少一个缓冲区，丢满 4 次就没有声音，到下次重新开始播放才恢复（读代码得到，本机没见过）。它 500 毫秒没有进展就清空重来，并按编号核对通知（`a5c39a4c`）。已改，时限照原厂用 1 秒，没有上机验证。DisplayPort 和耳机输出有同样的毛病，没有改。
+  - 充电、USB、深度待机的新改动多在 12-28 以后，它自己写着快充“实机功率待验证”。
 - [tiann/iDroid](https://github.com/tiann/iDroid)（GPL-3.0，代码不要抄进来）：不直接驱动硬件。`docs/gpu/` 里有 Adreno 750 算错的例子和 Safari 图块消失的原因。
 - [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)（看的是 `55fb074`，v0.5.3，2026-12-26 又看了各个合并请求；大多是 BSD-2-Clause-Patent，内核补丁是 APSL，`qcom_iris/` 里有 25 个 GPL-2.0 文件，用前看文件头）：OPPO Pad Mini，SM8845 和 Adreno 829，寄存器、固件和内核地址都不能照搬。下面只是读代码对照的结果，效果是对方自己报告的。没有找到能解释本机突然重启的内容。拼接大视频帧、`UNIT ATTENTION` 重发、电池剩余时间、拒绝隔行 H.264 四处已经照它的思路做了，见 [CHANGES.md](CHANGES.md)。
   - 显卡同步：`Opd2515AgxSurface.h` 让 `IOSurfaceLock` 在内核里等显卡画完（最多 250 毫秒），能补上“只 `commit` 不等的程序仍可能读不全”。它的内核地址是 26C5035r 的，要在 26C91 里重找，显卡驱动也要配合改。

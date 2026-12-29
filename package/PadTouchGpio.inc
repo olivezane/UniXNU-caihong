@@ -97,6 +97,7 @@ static void padTouchPin(PadTouchWire &w, unsigned pin, bool high)
 }
 
 #include "PadTouchGpiWire.inc"
+#include "PadTouchRetry.h"
 
 static void padTouchResetController(PadTouchWire &wire)
 {
@@ -388,21 +389,21 @@ static void padRunTouchWire(const TouchTransport &s)
     const bool routed = padTouchArmInterrupt(wire);
     __atomic_store_n(&padTouchSense, routed ? 3u : wire.edgeCapture ? 2u : 1u, __ATOMIC_RELAXED);
     unsigned consecutiveWdt = 0, serviced = 0;
-    unsigned failedReloads = 0;
-    uint64_t nextReload = 0;
+    uint64_t ticksPerMs = 0;
+    clock_interval_to_absolutetime_interval(1, kMillisecondScale, &ticksPerMs);
+    PadTouchRetry retry(ticksPerMs);
     uint64_t nextPowerAttempt = 0;
-    bool forwarding = routed, gestureMode = false, resumePending = false;
+    bool forwarding = routed, gestureMode = false;
     bool displayAsleep = false;
     bool wasHigh = (readRegister(wire.panel, 4096 + 4) & 1) != 0;
     for (;;) {
         const bool asleep = opd2404_gop_asleep();
         if (displayAsleep != asleep) {
             displayAsleep = asleep;
-            failedReloads = 0;
             consecutiveWdt = 0;
             opd2404_digitizer_reset();
-            resumePending = !asleep;
             if (asleep) {
+                retry.asleep();
                 // Keep the physical wake gesture available during display sleep.
                 // The stock black-gesture path disconnects the pen, then sends 0x13.
                 const uint8_t penOff[] = {0x7f, 0x11}, gesture = 0x13;
@@ -414,30 +415,32 @@ static void padRunTouchWire(const TouchTransport &s)
                 if (nvt_set_page(&chip, 0x125800)) break;
                 memset(scratch, 0, sizeof(scratch));
             } else {
-                clock_interval_to_deadline(500, kMillisecondScale, &nextReload);
+                retry.awake(mach_absolute_time());
             }
         }
-        if (resumePending) {
-            if (failedReloads < 3 && mach_absolute_time() >= nextReload) {
+        if (retry.pending) {
+            if (retry.due(mach_absolute_time())) {
                 wire.fastEvents = false;
-                if (padTouchLoadFirmware(chip, info)) {
+                bool loaded = padTouchLoadFirmware(chip, info);
+                if (loaded) {
                     wire.fastEvents = true;
                     padTouchNormalModes(chip, appliedPower);
-                    if (nvt_set_page(&chip, 0x125800)) break;
+                    loaded = !nvt_set_page(&chip, 0x125800);
+                }
+                if (loaded) {
                     memset(scratch, 0, sizeof(scratch));
                     __atomic_add_fetch(&padTouchResumes, 1u, __ATOMIC_RELAXED);
                     __atomic_store_n(&padTouchBusState, 3u, __ATOMIC_RELEASE);
                     __atomic_store_n(&padTouchRecoveryDeferred, 0u, __ATOMIC_RELAXED);
-                    resumePending = gestureMode = false;
-                    failedReloads = 0;
-                    nextReload = 0;
+                    gestureMode = false;
+                    consecutiveWdt = 0;
+                    retry.loaded();
                 } else {
-                    ++failedReloads;
                     __atomic_add_fetch(&padTouchResumeErrors, 1u, __ATOMIC_RELAXED);
-                    clock_interval_to_deadline(500u << failedReloads, kMillisecondScale, &nextReload);
+                    retry.count(mach_absolute_time());
                 }
             }
-            if (resumePending) { IOSleep(50); continue; }
+            if (retry.pending) { IOSleep(50); continue; }
         }
         const int online = __atomic_load_n(&padTouchCharger, __ATOMIC_ACQUIRE);
         if (!asleep && !consecutiveWdt && online >= 0 && online != appliedPower && mach_absolute_time() >= nextPowerAttempt) {
@@ -483,11 +486,10 @@ static void padRunTouchWire(const TouchTransport &s)
                 for (unsigned i = 0; i < 15 && !opd2404_gop_asleep(); ++i) IOSleep(20);
                 if (opd2404_gop_asleep()) { __atomic_add_fetch(&padTouchReloadsSpared, 1u, __ATOMIC_RELAXED); continue; }
             }
-            // A stuck device must not keep downloading firmware to SRAM for
-            // the life of a boot. Still accept valid packets (including wake).
-            const bool defer = consecutiveWdt && (asleep || failedReloads >= 3);
+            // Not while the screen is off: waking loads the firmware anyway. Still accept valid packets (including wake).
+            const bool defer = consecutiveWdt && asleep;
             __atomic_store_n(&padTouchRecoveryDeferred, unsigned(defer), __ATOMIC_RELAXED);
-            if (consecutiveWdt == 4 && !defer && mach_absolute_time() >= nextReload) {
+            if (consecutiveWdt == 4 && !defer && retry.due(mach_absolute_time())) {
                 __atomic_add_fetch(&padTouchRecovery, 1u, __ATOMIC_RELAXED);
                 __atomic_store_n(&padTouchFaultCode, uint32_t(packet[0]), __ATOMIC_RELAXED);
                 opd2404_digitizer_reset();
@@ -506,15 +508,13 @@ static void padRunTouchWire(const TouchTransport &s)
                 }
                 wire.fastEvents = false;
                 if (forwarding) { padTouchForward(wire, false); forwarding = false; }
-                if (failedReloads == 1) padTouchResetController(wire);
-                ++failedReloads;
-                clock_interval_to_deadline(500u << failedReloads, kMillisecondScale, &nextReload);
+                if (retry.failures == 1) padTouchResetController(wire);
+                retry.count(mach_absolute_time());
                 if (!padTouchLoadFirmware(chip, info)) {
-                    // Diagnostics in the downloader change the selected page.
-                    nvt_set_page(&chip, 0x125800);
-                    memset(scratch, 0, sizeof(scratch));
+                    // The chip may send no more interrupts now, so the clock starts the next load (above).
+                    __atomic_add_fetch(&padTouchResumeErrors, 1u, __ATOMIC_RELAXED);
+                    retry.failed(mach_absolute_time());
                     consecutiveWdt = 0;
-                    IOSleep(250);
                     continue;
                 }
                 wire.fastEvents = true;
@@ -547,8 +547,7 @@ static void padRunTouchWire(const TouchTransport &s)
                 __atomic_fetch_add(&padTouchBadPackets, 1u, __ATOMIC_RELAXED);
             }
             else {
-                failedReloads = 0;
-                nextReload = 0;
+                retry.goodPacket();
                 if (routed && !forwarding) { padTouchForward(wire, true); forwarding = true; }
                 if (asleep) {
                     unsigned id = packet[0] >> 3;

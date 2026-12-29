@@ -1,0 +1,194 @@
+OPD2404: the owner hint of macOS 27's libdispatch (EVFILT_WORKLOOP, fflags bit 0x200), done as in the kernel of 26C91.
+
+On this tablet locationd ("Unexpected error from kevent", abort cause 0x2800060002: ENOENT for the deletion of a waiter, sent by
+_dispatch_event_loop_cancel_waiter from _dispatch_event_loop_wake_owner) and mds_stores ("dispatch_sync called on queue already owned by
+current thread") ended like that, out/logs/20261227-step-ram/reports.txt.
+
+Sender: libdispatch 1605.60.5 of 26C91, _dispatch_event_loop_wait_for_ownership, 0x1855c56a0. Before a thread waits on a workloop for a queue in
+front of it, it names the thread that holds that queue with fflags 0x388: SYNC_WAKE, DISCOVER_OWNER, IGNORE_ESTALE and the new bit. Our kernel is the
+one of macOS 26 and does not look at the bit, so the question stayed behind as a wake-up of the named thread: its next wait on that workloop
+ended at once.
+
+Kernel of 26C91 (xnu-13432.61.2, RELEASE_ARM64_T6050), addresses without 0xfffffe000:
+- filt_wlattach (c0e8820): the bit needs DISCOVER_OWNER and no QoS (c0e8948); the knote is dropped without an error (c0e8a10).
+- filt_wlupdate (c0e6e24): with an existing knote nothing happens (c0e6e78). Otherwise the named thread becomes the owner, only if there is neither an
+  owner nor a servicer (c0e7044, c0e70a8), and the workloop remembers that this is a hint (c0e7108). So the holder of the queue gets the priority
+  of those who wait.
+- A thread request without DISCOVER_OWNER removes a hinted owner (c0e70d4), or the workloop would wait for a thread that does not know that it is
+  the owner. A real DISCOVER_OWNER of the same thread makes the hint a normal owner (c0e7174).
+- The mark goes with the owner in kqworkloop_dealloc (c0e6878) and kqueue_threadreq_bind (c0e8024).
+- filt_wlvalidate_kev_flags (c0e6bf0) refuses the bit with EV_DELETE.
+
+The bit was first found by yzddmr6 (yzddmr6/onepluspad-2pro-macos 529fb4024); GuangYiDing/OPPO-Pad-Mini-macOS-Release 2e9f51f has a patch that only
+drops the question. This one is written after Apple's code and replaces it here. The names are ours.
+
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -1998,6 +1998,8 @@
+ #pragma mark workloop_filtops
+ 
+ #define EPREEMPTDISABLED (-1)
++/* filt_wlupdate() has done a NOTE_WL_HINT_OWNER: keep no knote and report nothing */
++#define EOWNERHINTED     (-2)
+ 
+ static inline void
+ filt_wllock(struct kqworkloop *kqwl)
+@@ -2071,6 +2073,12 @@
+ 	uint64_t mask = kev->ext[EV_EXTIDX_WL_MASK];
+ 	uint64_t udata = 0;
+ 	struct turnstile *ts = TURNSTILE_NULL;
++	const bool hint = (kev->fflags & NOTE_WL_HINT_OWNER);
++
++	if (hint && op == FILT_WLTOUCH) {
++		/* the named thread waits itself, or has its wake-up: leave both alone */
++		return EOWNERHINTED;
++	}
+ 
+ 	filt_wllock(kqwl);
+ 
+@@ -2189,6 +2197,12 @@
+ 	 * Commit ownership and QoS changes if any, possibly wake up waiters
+ 	 */
+ 
++	if (hint && (cur_owner || kqr_thread(kqr) || !new_owner)) {
++		/* a hint only fills a gap; the end of this function drops a replaced owner */
++		new_owner = cur_owner;
++		goto out;
++	}
++
+ 	if (cur_owner == new_owner && action == KQWL_UTQ_NONE && !needs_wake) {
+ 		goto out;
+ 	}
+@@ -2200,8 +2214,23 @@
+ 		new_owner = THREAD_NULL;
+ 	}
+ 
+-	if (cur_owner != new_owner) {
++	/*
++	 * A hinted owner does not know that it is one and will not end it. It
++	 * must not hold back the thread that is asked for now.
++	 */
++	if ((kev->fflags & (NOTE_WL_THREAD_REQUEST | NOTE_WL_DISCOVER_OWNER)) ==
++	    NOTE_WL_THREAD_REQUEST && kqwl->kqwl_owner_hinted) {
++		new_owner = THREAD_NULL;
++	}
++
++	if (cur_owner == new_owner) {
++		if ((kev->fflags & (NOTE_WL_DISCOVER_OWNER | NOTE_WL_HINT_OWNER)) ==
++		    NOTE_WL_DISCOVER_OWNER) {
++			kqwl->kqwl_owner_hinted = false;
++		}
++	} else {
+ 		kqwl->kqwl_owner = new_owner;
++		kqwl->kqwl_owner_hinted = (new_owner && hint);
+ 		if (new_owner == extra_thread_ref) {
+ 			/* we just transfered this ref to kqwl_owner */
+ 			extra_thread_ref = THREAD_NULL;
+@@ -2317,7 +2346,7 @@
+ 	if (extra_thread_ref) {
+ 		thread_deallocate_safe(extra_thread_ref);
+ 	}
+-	return error;
++	return (hint && error == 0) ? EOWNERHINTED : error;
+ }
+ 
+ /*
+@@ -2429,7 +2458,8 @@
+ 	uint32_t command = (kn->kn_sfflags & NOTE_WL_COMMANDS_MASK);
+ 	switch (command) {
+ 	case NOTE_WL_THREAD_REQUEST:
+-		if (kn->kn_id != kqwl->kqwl_dynamicid) {
++		if (kn->kn_id != kqwl->kqwl_dynamicid ||
++		    (kn->kn_sfflags & NOTE_WL_HINT_OWNER)) {
+ 			error = EINVAL;
+ 			goto out;
+ 		}
+@@ -2461,6 +2491,11 @@
+ 			error = EINVAL;
+ 			goto out;
+ 		}
++		if ((kn->kn_sfflags & NOTE_WL_HINT_OWNER) &&
++		    (!(kn->kn_sfflags & NOTE_WL_DISCOVER_OWNER) || kn->kn_qos)) {
++			error = EINVAL;
++			goto out;
++		}
+ 		break;
+ 
+ 	case NOTE_WL_SYNC_IPC:
+@@ -2468,7 +2503,7 @@
+ 			error = EINVAL;
+ 			goto out;
+ 		}
+-		if (kn->kn_sfflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER)) {
++		if (kn->kn_sfflags & (NOTE_WL_UPDATE_QOS | NOTE_WL_DISCOVER_OWNER | NOTE_WL_HINT_OWNER)) {
+ 			error = EINVAL;
+ 			goto out;
+ 		}
+@@ -2494,6 +2529,10 @@
+ 		if (error == ESTALE && (kn->kn_sfflags & NOTE_WL_IGNORE_ESTALE)) {
+ 			error = 0;
+ 		}
++		/* a knote would stay behind as a wake-up of the named thread */
++		if (error == EOWNERHINTED) {
++			error = 0;
++		}
+ 		knote_set_error(kn, error);
+ 		return result;
+ 	}
+@@ -2653,7 +2692,7 @@
+ 	uint32_t new_commands = kev->fflags & NOTE_WL_COMMANDS_MASK;
+ 	uint32_t sav_commands = kn->kn_sfflags & NOTE_WL_COMMANDS_MASK;
+ 
+-	if ((kev->fflags & NOTE_WL_DISCOVER_OWNER) && (kev->flags & EV_DELETE)) {
++	if ((kev->fflags & (NOTE_WL_DISCOVER_OWNER | NOTE_WL_HINT_OWNER)) && (kev->flags & EV_DELETE)) {
+ 		return EINVAL;
+ 	}
+ 	if (kev->fflags & NOTE_WL_UPDATE_QOS) {
+@@ -2737,6 +2776,9 @@
+ 			/* If userland wants ESTALE to be hidden, do not activate */
+ 			return result;
+ 		}
++		if (error == EOWNERHINTED) {
++			return result;
++		}
+ 		kev->flags |= EV_ERROR;
+ 		kev->data = error;
+ 		return result;
+@@ -3401,6 +3443,7 @@
+ 		}
+ 		thread_deallocate(cur_owner);
+ 		kqwl->kqwl_owner = THREAD_NULL;
++		kqwl->kqwl_owner_hinted = false;
+ 	}
+ 
+ 	if (kqwl->kqwl_state & KQ_HAS_TURNSTILE) {
+@@ -5645,6 +5688,7 @@
+ 			 * owners and everything would basically go downhill from here.
+ 			 */
+ 			kqu.kqwl->kqwl_owner = THREAD_NULL;
++			kqu.kqwl->kqwl_owner_hinted = false;
+ 			if (kqworkloop_override(kqu.kqwl)) {
+ 				thread_drop_kevent_override(thread);
+ 			}
+--- a/bsd/sys/event_private.h
++++ b/bsd/sys/event_private.h
+@@ -269,7 +269,8 @@
+ #define NOTE_WL_END_OWNERSHIP    0x00000020
+ #define NOTE_WL_DISCOVER_OWNER   0x00000080
+ #define NOTE_WL_IGNORE_ESTALE    0x00000100
+-#define NOTE_WL_UPDATES_MASK     0x000001f0 /* Mask of all the [in] updates above */
++#define NOTE_WL_HINT_OWNER       0x00000200 /* macOS 27, our name: with DISCOVER_OWNER, keeps no knote */
++#define NOTE_WL_UPDATES_MASK     0x000003f0 /* Mask of all the [in] updates above */
+ 
+ #define NOTE_WL_UPDATE_OWNER     0 /* ... compatibility define ... */
+ 
+--- a/bsd/sys/eventvar.h
++++ b/bsd/sys/eventvar.h
+@@ -356,6 +356,7 @@
+ 	os_ref_atomic_t     kqwl_retains;                 /* retain references */
+ 	thread_qos_t        kqwl_wakeup_qos;              /* QoS/override woke */
+ 	_Atomic uint8_t     kqwl_iotier_override;         /* iotier override */
++	bool                kqwl_owner_hinted;            /* kqwl_owner comes from NOTE_WL_HINT_OWNER */
+ 
+ #if CONFIG_PREADOPT_TG
+ 	/* The point of the kqwl_preadopt_tg_needs_redrive bit is to be able to
