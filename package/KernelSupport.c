@@ -976,7 +976,7 @@ SYSCTL_PROC(_hw, OID_AUTO, opd2404_backlight_status, CTLTYPE_STRING | CTLFLAG_RD
 static int
 pad_cpufreq_status SYSCTL_HANDLER_ARGS
 {
-    char text[1024];
+    char text[1536];
     if (!opd2404_cpufreq_report || !opd2404_cpufreq_report(text, sizeof(text))) {
         strlcpy(text, "pending\n", sizeof(text));
     }

@@ -11,6 +11,9 @@
 //   1  read-only: map windows, parse LUTs, report live state
 //   3  static max non-turbo level on all 4 domains + L3
 //   4  16 ms dynamic governor with GPU frame floor + L3 scaling
+// Boot arg `opd2404-cpufreq-load` (default 1): the load counts by the clock it ran at, as in the stock governor
+// (PadCpuLoad.h). 0: highest clock * busy time, whatever the present clock, as before 2026-12-29. Games, the boost
+// for 120 Hz and work that is spread over the cores use the old way in both cases.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -18,6 +21,7 @@
 #include <kern/thread.h>
 #include <mach/mach_time.h>
 #include <string.h>
+#include "PadCpuLoad.h"
 #include "PadPlatformLock.h"
 #include "QcomRpmh.h"
 #include "PadRpmhVote.h"
@@ -124,6 +128,7 @@ uint32_t gCapKHz = 0;
 uint32_t gFloorKHz = 0;
 unsigned gFrameMs = 300;
 unsigned gFramePct = 60;
+unsigned gScaledLoad = 1;
 IOLock *gLock = nullptr;
 unsigned gStarted = 0;
 volatile uint32_t gStage = 0;
@@ -135,6 +140,10 @@ volatile uint32_t gThrottleHits[kDomains];
 volatile uint32_t gThrottleMinMHz[kDomains];
 volatile uint32_t gFrameWindows = 0;
 volatile uint32_t gCurBusyPm[kDomains];
+volatile uint32_t gObsLoadMHz[kDomains];
+volatile uint32_t gObsScaled = 0;
+volatile uint32_t gScaledTicks = 0;
+volatile uint32_t gSpreadTicks = 0;
 volatile uint64_t gRotPrefMask = 0;
 volatile uint64_t gRotMigMask = 0;
 volatile uint32_t gRotChanges = 0;
@@ -492,6 +501,9 @@ void governorThread(void *, wait_result_t) {
     bool rotInit = false;
     uint64_t ewmaBusy[kDomains] = {};
     uint8_t highStreak[kDomains] = {};
+    PadLoadWindow load[kDomains];
+    PadSpreadWork spread;
+    uint32_t coreBusy[kCpus] = {};
 
     for (;;) {
         const bool dispAsleep = (&opd2404_gop_asleep != nullptr) && opd2404_gop_asleep();
@@ -611,6 +623,7 @@ void governorThread(void *, wait_result_t) {
         if (framing) __atomic_fetch_add(&gFrameWindows, 1u, __ATOMIC_RELAXED);
 
         uint64_t busy[kDomains] = {};
+        uint32_t sumBusy = 0, topBusy = 0;
         for (unsigned c = 0; c < kCpus; ++c) {
             const uint64_t idle = opd2404_cpu_idle_mach ? opd2404_cpu_idle_mach(static_cast<int>(c)) : 0;
             const uint64_t di = idle - lastIdle[c];
@@ -618,6 +631,25 @@ void governorThread(void *, wait_result_t) {
             const uint64_t b = di >= dt ? 0 : (dt - di) * 1000 / dt;
             const unsigned d = kCpuDomain[c];
             if (b > busy[d]) busy[d] = b;
+            sumBusy += static_cast<uint32_t>(b);
+            if (b > topBusy) topBusy = static_cast<uint32_t>(b);
+            coreBusy[c] = static_cast<uint32_t>((coreBusy[c] * 7u + b) / 8u);
+        }
+        unsigned fastCoresBusy = 0;
+        for (unsigned c = 2; c < kCpus; ++c) {
+            if (coreBusy[c] >= 600u) ++fastCoresBusy;
+        }
+        spread.tick(sumBusy, topBusy, fastCoresBusy);
+        // cur[] is still the level of the tick that just ended. The hardware can run a cluster faster than asked
+        // (measured: cpu7 at 2490 for 1939 MHz while cpu5-6 run at 2438). A slower state is left out: the load then
+        // comes out too large, not too small.
+        for (unsigned d = 0; d < kDomains; ++d) {
+            const Window &w = gDomain[d];
+            if (!ready[d] || !w.va) continue;
+            const uint32_t asked = gLevels[d].khz[cur[d]];
+            const uint32_t state = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
+            load[d].tick(state > asked && state <= w.maxKHz ? state : asked, static_cast<uint32_t>(busy[d]), ns);
+            __atomic_store_n(&gObsLoadMHz[d], load[d].loadKHz / 1000u, __ATOMIC_RELAXED);
         }
         // Instant 1st-tick boost on 120/144 Hz desktop animations (!activeGaming) so WindowServer
         // never spends the first 30-50 ms of an animation crawling on a 480-499 MHz cold core.
@@ -647,11 +679,22 @@ void governorThread(void *, wait_result_t) {
             }
         }
 
+        const bool scaledLoad = gScaledLoad && !activeGaming && !uiDeadlineBoost && !spread.active;
+        __atomic_store_n(&gObsScaled, scaledLoad ? 1u : 0u, __ATOMIC_RELAXED);
+        if (scaledLoad) __atomic_fetch_add(&gScaledTicks, 1u, __ATOMIC_RELAXED);
+        else if (spread.active) __atomic_fetch_add(&gSpreadTicks, 1u, __ATOMIC_RELAXED);
+        // At a lower clock the same work keeps a core busy for longer. The rules below expect the old numbers.
+        uint64_t ruleBusy[kDomains];
+        for (unsigned d = 0; d < kDomains; ++d) {
+            ruleBusy[d] = (scaledLoad && ready[d] && !load[d].saturated())
+                ? padOldBusy(load[d].loadKHz, gDomain[d].maxKHz) : ewmaBusy[d];
+        }
+
         uint64_t maxPBusy = 0;
         for (unsigned d = 1; d < kDomains; ++d) {
-            if (ewmaBusy[d] > maxPBusy) maxPBusy = ewmaBusy[d];
+            if (ruleBusy[d] > maxPBusy) maxPBusy = ruleBusy[d];
         }
-        const uint64_t avgPBusy = (ewmaBusy[1] * 2u + ewmaBusy[2] + ewmaBusy[3] * 3u) / 6u;
+        const uint64_t avgPBusy = (ruleBusy[1] * 2u + ruleBusy[2] + ruleBusy[3] * 3u) / 6u;
         const uint64_t blendedPBusy = (avgPBusy > maxPBusy / 2u) ? avgPBusy : (maxPBusy / 2u);
         const bool heavyCpuGaming = activeGaming && (maxPBusy >= 700u || blendedPBusy >= 550u);
         // When the GPU is >= 95% saturated (e.g. 3DMark SNL/WLE), capping CPU clusters to
@@ -700,7 +743,9 @@ void governorThread(void *, wait_result_t) {
             unsigned want = l.count - 1;
             const uint64_t effLoad = (uiDeadlineBoost && d > 0 && busy[d] > effBusy) ? busy[d] : effBusy;
             const uint64_t maxJumpBusy = (uiDeadlineBoost && d > 0) ? 620u : 800u;
-            if (effLoad < maxJumpBusy) {
+            if (scaledLoad) {
+                want = padLoadLevel(d, l.khz, l.count, load[d].loadKHz, load[d].saturated());
+            } else if (effLoad < maxJumpBusy) {
                 const uint64_t utilMul = activeGaming
                     ? (gpuSaturated ? 100u : ((d == 2) ? 130u : 122u))
                     : ((uiDeadlineBoost && d > 0) ? 145u : ((framing && d > 0) ? 130u : 125u));
@@ -712,7 +757,7 @@ void governorThread(void *, wait_result_t) {
             // CPU 4T/6T/8T, 7-Zip 8T, Geekbench Multi-Core): when one P-core cluster is heavily
             // loaded (>= 70%), keep any participating sibling cluster out of low-clock straggler
             // states while waiting on thread-pool barriers.
-            if (!activeGaming && maxPBusy >= 700u) {
+            if (!scaledLoad && !activeGaming && maxPBusy >= 700u) {
                 uint32_t sibPct = 0u;
                 if (d > 0 && (effLoad >= 300u || busy[d] >= 300u)) sibPct = 100u;
                 else if (d > 0 && (effLoad >= 150u || busy[d] >= 150u)) sibPct = 85u;
@@ -780,7 +825,7 @@ void governorThread(void *, wait_result_t) {
                     const uint32_t eUiKHz = static_cast<uint32_t>(
                         (static_cast<uint64_t>(l.khz[l.count - 1]) * 70u) / 100u);
                     if (floorKHz < eUiKHz) floorKHz = eUiKHz;
-                } else if (!activeGaming && d > 0 && effBusy >= 320) {
+                } else if (!activeGaming && d > 0 && effBusy >= 320 && (!scaledLoad || activePanelHz >= 90)) {
                     // Light interactive 120 Hz framing floor (~55% -> ~1.73 GHz) keeps desktop
                     // scrolling smooth and cool without pinning high-voltage >2.2 GHz bands.
                     const uint32_t preUiKHz = static_cast<uint32_t>(
@@ -1150,7 +1195,7 @@ void governorThread(void *, wait_result_t) {
             // drops avgPBusy and self-latches eviction; keep forced migration strictly for light
             // single-thread desktop UI compositing when d3 has ample headroom.
             uint64_t wantMig = 0ULL;
-            if (!activeGaming && (framing || uiDeadlineBoost) && avgPBusy < 350u && ewmaBusy[3] < 600u) {
+            if (!activeGaming && (framing || uiDeadlineBoost) && avgPBusy < 350u && ruleBusy[3] < 600u) {
                 if (d2Avoided) wantMig |= kMaskD2;
                 if (d1Avoided) wantMig |= kMaskD1;
             }
@@ -1196,7 +1241,7 @@ void governorThread(void *, wait_result_t) {
                 } else if (busPBusy >= 220u) {
                     wantDdr = 2u + static_cast<unsigned>((busPBusy - 220u) * (kDdrLevels - 3u) / 600u);
                     if (wantDdr >= kDdrLevels) wantDdr = kDdrLevels - 1u;
-                } else if (busPBusy >= 90u || ewmaBusy[0] >= 550u) {
+                } else if (busPBusy >= 90u || ruleBusy[0] >= 550u) {
                     wantDdr = 2u;  // 3.0 GB/s/ch light active floor
                 }
                 if (uiDeadlineBoost && maxCpuTempMc < 86000) {
@@ -1259,6 +1304,7 @@ extern "C" void opd2404_cpufreq_start(void) {
     PE_parse_boot_argn("opd2404-cpufreq-frame-ms", &frameMs, sizeof(frameMs));
     PE_parse_boot_argn("opd2404-cpufreq-frame-pct", &framePct, sizeof(framePct));
     PE_parse_boot_argn("opd2404-cpufreq-ddr", &ddrEn, sizeof(ddrEn));
+    PE_parse_boot_argn("opd2404-cpufreq-load", &gScaledLoad, sizeof(gScaledLoad));
 
     gMode = mode;
     gDdrEnable = ddrEn ? 1u : 0u;
@@ -1316,6 +1362,14 @@ extern "C" unsigned opd2404_cpufreq_report(char *out, size_t room) {
                          gCurBusyPm[d], gGovMeanMHz[d], gGovMeanBusy[d], gGovChanges[d],
                          gThrottleHits[d], gThrottleBusy[d], gThrottleMinMHz[d]);
         }
+        if (n > 0 && static_cast<size_t>(n) < room - used) used += static_cast<size_t>(n);
+    }
+    if (used + 1 < room) {
+        n = snprintf(out + used, room - used, "  load: scaled=%u now=%u need=%u/%u/%u/%uMHz ticks=%u spread=%u\n",
+                     gScaledLoad, __atomic_load_n(&gObsScaled, __ATOMIC_RELAXED),
+                     __atomic_load_n(&gObsLoadMHz[0], __ATOMIC_RELAXED), __atomic_load_n(&gObsLoadMHz[1], __ATOMIC_RELAXED),
+                     __atomic_load_n(&gObsLoadMHz[2], __ATOMIC_RELAXED), __atomic_load_n(&gObsLoadMHz[3], __ATOMIC_RELAXED),
+                     __atomic_load_n(&gScaledTicks, __ATOMIC_RELAXED), __atomic_load_n(&gSpreadTicks, __ATOMIC_RELAXED));
         if (n > 0 && static_cast<size_t>(n) < room - used) used += static_cast<size_t>(n);
     }
     if (used + 1 < room) {
