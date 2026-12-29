@@ -93,6 +93,7 @@ extern int opd2404_sleep_trigger_timed(int) __attribute__((weak_import));
 extern void armcpu_sleep_set_wake_after(uint32_t) __attribute__((weak_import));
 extern uint32_t armcpu_sleep_get_wake_after(void) __attribute__((weak_import));
 extern unsigned opd2404_thermal_report(char *, size_t) __attribute__((weak_import));
+extern unsigned opd2404_shell_temp_report(char *, size_t) __attribute__((weak_import));
 extern unsigned opd2404_power_button_report(char *, size_t) __attribute__((weak_import));
 extern int opd2404_keepawake_get(void) __attribute__((weak_import));
 extern void opd2404_keepawake_set(int) __attribute__((weak_import));
@@ -614,6 +615,18 @@ pad_thermal_status SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_hw, OID_AUTO, opd2404_thermal_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, pad_thermal_status, "A", "OPD2404 SM8650 TSENS thermal sensors and mTPL pressure level");
+
+static int
+pad_shell_status SYSCTL_HANDLER_ARGS
+{
+    char text[512];
+    if (!opd2404_shell_temp_report || !opd2404_shell_temp_report(text, sizeof(text))) {
+        strlcpy(text, "pending\n", sizeof(text));
+    }
+    return SYSCTL_OUT(req, text, strlen(text) + 1);
+}
+SYSCTL_PROC(_hw, OID_AUTO, opd2404_shell_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, pad_shell_status, "A", "OPD2404 surface temperature and the CPU limits taken from it");
 
 static int
 pad_buttons_status SYSCTL_HANDLER_ARGS

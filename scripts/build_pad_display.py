@@ -876,7 +876,9 @@ def main():
             subprocess.run(["llvm-objcopy", "--remove-section=__DATA,__mod_init_func",
                             "--globalize-symbol=__GLOBAL__sub_I_PadThermalLevel.cpp",
                             thermal_lvl, thermal_lvl_late], check=True)
-            provider_objects.extend([thermal_obj, thermal_lvl_late])
+            shell_obj = namespace["OUT"] / "PadShellTemp.o"
+            namespace["compile_cpp"](DEVICE / "package/PadShellTemp.cpp", shell_obj, ("-I", str(DEVICE / "package")))
+            provider_objects.extend([thermal_obj, thermal_lvl_late, shell_obj])
             geni_i2c = namespace["OUT"] / "GeniI2c.o"
             namespace["compile_c"](shared_power / "GeniI2c.c", geni_i2c)
             provider_objects.append(geni_i2c)

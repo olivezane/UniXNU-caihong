@@ -35,6 +35,7 @@ extern int opd2404_panel_active_hz __attribute__((weak_import));
 extern int opd2404_panel_auto_hz __attribute__((weak_import));
 extern volatile int32_t opd2404_thermal_now[8] __attribute__((weak_import));
 extern void opd2404_thermal_sample(void) __attribute__((weak_import));
+extern volatile uint32_t opd2404_stock_cap_khz[4] __attribute__((weak_import)); // PadShellTemp.cpp
 extern unsigned armcpu_pad_sgi_probe(char *out, unsigned size) __attribute__((weak_import));
 }
 
@@ -934,6 +935,15 @@ void governorThread(void *, wait_result_t) {
                 effCapKHz = obsStateKHz;
             }
             domEffCapKHz[d] = effCapKHz;
+            // Limits of the stock firmware for heat (PadShellTemp.h). They come after domEffCapKHz on purpose: the
+            // rotation below takes a low cap for an overheated core and would move the work to cpu2-4 at full clock.
+            const uint32_t stockCapKHz = &opd2404_stock_cap_khz
+                ? __atomic_load_n(&opd2404_stock_cap_khz[d], __ATOMIC_RELAXED) : 0u;
+            if (stockCapKHz) {
+                unsigned maxIdx = 0;
+                while (maxIdx + 1 < l.count && l.khz[maxIdx + 1] <= stockCapKHz) ++maxIdx;
+                if (want > maxIdx) want = maxIdx;
+            }
             if (want > cur[d]) {
                 cur[d] = want;
                 down[d] = 0;

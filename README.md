@@ -1,7 +1,8 @@
 # UniXNU 设备适配 · 一加平板 Pro（OPD2404），只装 macOS
 
-在一加平板 Pro（OPD2404 / caihong，骁龙 8 Gen 3，Adreno 750）上运行 macOS 27.3.1（26C91）。基于 [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong)
-（`83d6ea5`，v519），驱动和绝大部分工作都是他的。技术细节见[他的 README](https://github.com/breezeczz/UniXNU-caihong/blob/main/README.md)。
+在一加平板 Pro（OPD2404 / caihong，骁龙 8 Gen 3，Adreno 750）上运行 macOS 27.3.1（26C91）。起点是 [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong)
+（`83d6ea5`，v519），驱动和绝大部分工作都是他的。从 2026-12-29 起本仓库独立维护，他的仓库只作参考，不再合并他的更新。
+技术细节见[他 v519 的 README](https://github.com/breezeczz/UniXNU-caihong/blob/83d6ea5b9251d26afcfd7d17043fa1d9a4d85dca/README.md)。
 
 ## 和他的版本有什么不同
 
@@ -69,7 +70,7 @@ fastboot boot out/first-boot/carrier/boot.img
 | 文件 | 内容 |
 | --- | --- |
 | [porting.toml](porting.toml) | 本机的移植记录，[官方格式](https://unixnu.com/porting/records) |
-| [CHANGES.md](CHANGES.md) | 相对 breezeczz 的全部改动，怎么关掉 |
+| [CHANGES.md](CHANGES.md) | 相对起点（breezeczz v519）的全部改动，怎么关掉 |
 | [HANDOFF.md](HANDOFF.md) | 现状、没解决的问题、待测项、各主题的结论 |
 | [CLAUDE.md](CLAUDE.md) | 给 AI 助手的规则和做法 |
 | [docs/caihong-dpu.md](docs/caihong-dpu.md) | 显示控制器的工作方式、约束和诊断 |

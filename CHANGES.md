@@ -1,6 +1,6 @@
 # 本地改动
 
-相对 breezeczz `83d6ea5`（v519）的全部改动。合并他的更新时按这份核对；原因和实测数据在 [HANDOFF.md](HANDOFF.md)。
+相对起点 breezeczz `83d6ea5`（v519）的全部改动。2026-12-29 起他的仓库只作参考，不再合并他的更新；原因和实测数据在 [HANDOFF.md](HANDOFF.md)。
 
 标了 **未上机** 的只在电脑上测过，其余都在这台平板上运行过。
 
@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 不改分区表 | `build_pad_source_storage.py`、`PadProbeResetDxe.c`、`build_userdata_image.py` | 启动区、系统、数据都放在原有的 `userdata` 里，固件把它（第 14 项）当启动卷 |
 | 从内存试用 | `build_ram_boot.py`、`PAD_RAM_PAYLOAD`、`PadInitrdDxe.c` | `ram-boot.img` 自带内核和附加包，不写平板；启动头用版本 3 |
+| 不用电脑就能启动，保留官方 recovery | `firmware/BootSelect/BootSelect.c`、`scripts/build_persistent_boot.py`、`tests/test_pad_boot_select.py` | **12-29 写入 `boot_b`，从分区进官方 recovery 和 macOS 各一次，正常。写 `boot_b` 会清掉“启动成功”标记，已用 `scripts/pad_slot_success.py` 恢复（见 `HANDOFF.md`）。插着线关机会停在转储模式：装着的镜像把关机充电交给原厂内核，它会去挂载 `userdata`。已改成充电开机也进 macOS，14:11 写入，机主测过开关机、插电和 recovery，都正常。** 给 `boot_b` 用的镜像：原厂内核留在原位，后面接上我们的固件。普通启动和充电开机进 macOS，进 recovery 和认不出来的情况交给原厂内核。原因：`recovery` 分区没有内核（`STOCK/images/recovery.img` 内核长度 0），引导程序拿 `boot` 的内核去配。判断依据读自 `STOCK/images/abl.img` 的 LinuxLoader（`0x11cbc`–`0x11d6c`）。还原：`fastboot flash boot_b ../inputs/firmware/stock/boot_b.img` |
 | 一次编译全部 | `build_first_boot.sh`、`check_first_boot.py`、`build_base_addon.py` | 含 `--system`（换 macOS 版本）；信任清单按 `board.toml` 的版本生成 |
 | 源码版本固定并核对 | `configs/companion-pins.toml`、`check_source_pins.py`、`build_first_boot.sh` | 只影响编译，不影响镜像。检出的版本不对就停止编译。关：删掉 `build_first_boot.sh` 里那一行 |
 | 打包检查 | `.github/workflows/package.yml` | 只在电脑上和 GitHub 上用。运行 `scripts/package.sh --check --no-deps`，不编译、不产出镜像；原来是没填的官方模板 |
@@ -115,6 +116,7 @@
 | --- | --- | --- |
 | 保护套和电源键唤醒 | `PadSleep.cpp` | 套子的中断目标在第 8 位；电源键的中断要打开 |
 | 合套不唤醒、按键马上亮屏 | `PadSleep.cpp`、`PadPowerButton.cpp` | 已装上，效果还没有验证 |
+| 按原厂规则限制处理器发热 | `PadShellTemp.h`（规则）、`PadShellTemp.cpp`（读传感器）、`PadCpuFreq.cpp`（限频）、`KernelSupport.c`（`hw.opd2404_shell_status`）、`tests/pad_shell_temp.cpp` | **12-29 17:41 已刷入，从内部存储启动 1 次正常。** 六个传感器读数合理，限频随表面温度升降；第一版重启进 fastboot 时卡住过一次，改过的连续重启 10 次、固定在 11 级重启 3 次都没有卡，原因未明（见 `HANDOFF.md` 的待机和功耗）。芯片到 75 °C，最大核（cpu7）最高 2496 MHz；表面到 33 °C 同样限最大核，37 °C 起所有核一起降，越热越低。原厂来源：`sys_thermal_control_config.xml`（`tsensor_feature`、`globalPolicy`、`thermal_cpulevel`）、`horae.conf`（温度分级）、`horae_SM8650_CAIHONG.conf`（六个传感器算出正面、边框、背面，取最热的）、`qcom-spmi-adc5-gen3.ko` 和 `qcom-vadc-common.ko`（读法和换算）、`live.dts` 的 `svooc_mos_btb_therm_default` 和 `pinctrl-spmi-gpio.ko` 的 `pmic_gpio_config_set`（充电接口旁的传感器在 PM8550 的 gpio12 上，读之前要关掉上拉和引脚：0x9342 写 5，0x9346 写 0）。和原厂不同：13 级起原厂关掉最大核和两个中核，这里不关，最大核限 902 MHz；显卡、亮度、充电的限制没有做；跑分软件没有例外；表面每 5 秒读一次，原厂的间隔没有查。限频不参与换核的判断，否则任务会被赶到 cpu2–4 上全速跑。传感器读不出时只剩芯片温度这条。关：启动参数 `opd2404-stock-heat=0`（1 只看芯片，2 只看表面；第 8 到 15 位固定某一级，只给测试镜像用） |
 | 没电关机、闲置关屏 | `package/power-guard/` | 睡眠中定时醒来看电量；插着充电器时不自动待机。没电关机还没有验证 |
 | 供电请求用完就释放 | `PadUsbDwc3.cpp`、`PadAudio.cpp` | 否则视频驱动偶尔拿不到供电 |
 | 电池循环次数 | `PadBattery.h`、`PadBattery.cpp`、`PadPmicGlink.cpp` | 本机读数是 0，2026-12-26 用同一条回复里的剩余容量、满充容量、健康度核对过位置（见 `HANDOFF.md`），原厂界面用的也是这个计数。另报 `gauge_left`、`gauge_full`、`gauge_health`、`charger_cycle`。按 `oplus_chg_v2.ko` 的 `oem_read_buffer` 和 `oplus_sm8350_get_batt_cc` 替换最后一次只读查询。无效回复或超时后，下轮起退回属性 15，通道重连前不重试。设 `useLegacyCycles` 初值为 true 可关闭。充电控制不变 |

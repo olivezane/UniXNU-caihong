@@ -5,14 +5,15 @@
 
 ## 现在装的
 
-`out/known-good/20261227-1507-step-decode/`，macOS 27.3.1（26C91），2026-12-27 15:17 刷入启动区（`752e204a…`），系统和数据没动。内容是上一版 `20261227-1428-video-close` 加两处视频修复：FFmpeg 类播放器（PiliPlus）不再丢画面、解码服务不再崩溃；部分尺寸的画面缓冲区够大了。刷写后从内部存储启动一次：每帧都等的 60 帧全出，十段影片的校验值和以前一样，`err=0`、`sys_err=0`，数据卷正常，Wi-Fi 已连上。上一版量过：蓝牙键盘开机时睡着了，自己不会连上：服务程序一直在找，机主按键后 14:40:45 一次连上，用的是保存的密钥（`isPairing=0`），0.9 秒内按键通知全部接上，到 14:41:04 没有断开；不用忘记设备。所以开机后键盘没连上时，先按一下键。刷写后的第一次 `fastboot boot` 要等 24 到 33 秒才有回应（多半在等写入落盘），时限给 90 秒；有一次 30 秒就被终止了。
+`out/known-good/20261229-1741-stock-heat/`，macOS 27.3.1（26C91），2026-12-29 17:41 刷入启动区（`2a3753c5…`），系统和数据没动。内容是上一版 `20261227-1507-step-decode`（`752e204a…`，可直接刷回）加照原厂的处理器限频（见“待机和功耗”）。刷写后从内部存储启动一次：27 秒后能连上，`hw.opd2404_shell_status` 为 `error=0`、`owner=0`，存储 `errs=0`，数据卷正常。上一版的内容是 `20261227-1428-video-close` 加两处视频修复：FFmpeg 类播放器（PiliPlus）不再丢画面、解码服务不再崩溃；部分尺寸的画面缓冲区够大了。刷写后从内部存储启动一次：每帧都等的 60 帧全出，十段影片的校验值和以前一样，`err=0`、`sys_err=0`，数据卷正常，Wi-Fi 已连上。上一版量过：蓝牙键盘开机时睡着了，自己不会连上：服务程序一直在找，机主按键后 14:40:45 一次连上，用的是保存的密钥（`isPairing=0`），0.9 秒内按键通知全部接上，到 14:41:04 没有断开；不用忘记设备。所以开机后键盘没连上时，先按一下键。刷写后的第一次 `fastboot boot` 要等 24 到 33 秒才有回应（多半在等写入落盘），时限给 90 秒；有一次 30 秒就被终止了。
 
-**每次开机要用电脑 `fastboot boot` 它的 `boot.img`（`6c4b773a…`，只有固件，和上一版相同），不能用 `fastboot reboot`。** 更早目录里的 `boot.img` 都没有“没人处理的中断先关掉”的修复。2244 那一版和更早的都可能在约第 41 秒突然重启。
+开机不用电脑：`boot_b` 里已有固件（`20261229-1411-persistent-boot`，内含 `6c4b773a…`），12-29 刷启动区后用 `fastboot reboot` 直接进了 macOS。 更早目录里的 `boot.img` 都没有“没人处理的中断先关掉”的修复。2244 那一版和更早的都可能在约第 41 秒突然重启。
 
 要退回时，下面这些可以直接刷启动区（`userdata-boot.img`），系统和数据不动：
 
 | 镜像（`out/known-good/`） | 和后一个相比缺什么 |
 | --- | --- |
+| `20261227-1507-step-decode` | 照原厂的处理器限频 |
 | `20261227-1428-video-close` | PiliPlus 这类播放器的视频修复 |
 | `20261227-1347-keyboard-wake` | 存储芯片丢缓存就不再写；视频出错时不提前释放内存 |
 | `20261227-0044-ufs-reset` | Wi-Fi 自动连接；长时间熄屏后可能重启 |
@@ -142,6 +143,37 @@
 - 在苹果菜单里选重启、或在 fastboot 里执行 `fastboot reboot`，都会进 recovery：启动分区里是原厂的，macOS 每次都要 `fastboot boot` `boot.img`。要进 fastboot 用 Fastboot 应用；不要在 recovery 里清除数据。
 - 开机按键（读 `uefi.img` 的 `ButtonsDxe`、`OplusProject` 得到；2026-12-26 机主按这个办法进了 fastboot）：音量减在已解锁的机器上进 fastboot，没解锁才进 recovery，所以这台没有进 recovery 的按键。两个音量键一起按、又连着电脑，进 9008 下载模式，约 30 秒后自己退出。音量加 + 电源是强制重启（原厂 recovery 的文字说明）。顺序：先音量加 + 电源重启，松开，再只按住音量减。
 
+## 不用电脑启动（写入 `boot_b`）：完成，12-29 机主测过
+
+- **现在装的是 `out/known-good/20261229-1411-persistent-boot/boot_b.img`（`32235828…`），12-29 14:11 写入，读回相同**，`slot-successful:b` 是 `yes`。写入前用 `charger-ram.img` 从内存启动过一次，进了 macOS（机主确认）。写入后机主按清单测过，报告都正常：从分区进 recovery 再重启进 macOS、拔线关机后开机、关机后插充电器（自动进 macOS）、插着线关机（重新开机）、反复开关机（要求 5 次以上，实际次数没记）。没测：电量耗尽后插电开机。
+- 前一版 12-29 13:38 写入 `boot_b`（`4a0d57d2…`），用只读小系统读回，校验值相同。`fastboot reboot recovery` 从分区进了官方 recovery，再从 recovery 普通重启进了 macOS（都由机主在屏幕上确认，各一次）。
+- **12-29 13:55 机主测试：macOS 里重启正常；插着线关机会停在黑屏的转储模式（电脑上是 `05c6:900e`，不是 9008），关机充电没有画面。** 已改，机主再测正常（和前一版只差选择代码里 48 个字节）。
+  - 关机本身是成功的：转储目录里是原厂 Linux 内核的东西（`md_KLOGBUF`、`md_KMODULES`），不是 macOS。插着线关机后，引导程序按“关机充电”又开了机，当时装着的镜像把它交给原厂内核，原厂内核在那里崩溃。转储内容是加密的，具体崩在哪一步没读到。
+  - **原厂的关机充电不能用，也不该让它跑：** 它会完整启动安卓（原厂 `system` 的 `init.rc`：`on charger` 里是 `trigger late-init`），再由 `init.target.rc` 的 `mount_all … --late` 挂载并检查 `userdata`，而那里是 macOS。写回原厂 `boot_b` 后也一样，那时**关机后不要插充电器**。
+  - 现在只有 recovery 进原厂内核，充电开机也进 macOS。代价：插着充电器就关不住机，会重新开机。`charger-ram.img` 可以先从内存试这个判断。
+- **每次写 `boot_b` 之后都要恢复“启动成功”标记**，否则只能普通开机 7 次。引导程序写 `boot` 分区时自己改分区表里 `boot_b` 的标记：清掉“启动成功”，次数设为 7（`abl_b` 的 `0x2804c`）。之后每次普通开机扣一次（`0x17490`），安卓开机后会重新标记成功，macOS 没有做这件事的代码。扣完后 `_b` 被标成不可启动，`_a` 本来就不可启动，于是停在 fastboot，**那时 recovery 也进不去**。`fastboot set_active b` 会把次数设回 7（`0x161ec`），但不恢复“启动成功”。实测：写入后 `slot-successful:b` 是 `no`，进一次 recovery、普通开机一次后次数是 6，即进 recovery 不扣。
+- 恢复标记：`scripts/pad_slot_success.py`，**写入前要机主同意**（改的是分区表）。12-29 13:47 用过一次：`37` → `77`，两份表读回正确，回到 fastboot 后 `slot-successful:b` 是 `yes`。先 `pad_reader.py start`，`plan` 只读并列出要改的字节，`write --yes` 才写。做法和原厂 `libboot_control_qti.so` 的 `update_slot_attribute`（`0x11040`）相同：`boot_b` 那一项第 `0x36` 字节或上 `0x40`，主、备两份都改，再更新校验值。先写备份那份再写主表，旧内容存到 `out/slot-success/`。原厂还会在 `misc` 的 `0x5c2` 写一个字节，这里不写。
+  - 刚写完 `boot_b` 就用会被拒绝（`Wrong checksum of the entries`）：引导程序更新备份表时按“条目在表头前 8 块”计算校验值（`abl_b` 的 `0x14314`），这台的条目在前 4 块，所以备份表暂时无效，主表是好的。重启一次（`pad_reader.py fastboot` 再 `start`）后备份表就好了，再用。
+
+- **12-29 从内存各启动一次，都成功**（`out/candidates/20261229-persistent-boot/`）：`recovery-ram.img` 进了官方 recovery，机主看着停留 5 分钟正常；`macos-ram.img` 进了系统（机主在屏幕上确认，当时没有网络，系统状态和日志没有核对）。
+- 同一天写入前的只读检查：`_b` 启动成功、可启动，`misc` 开头 2048 字节全是 0；`boot_b`、`recovery_b`、`vendor_boot_b`、`init_boot_b`、`vbmeta_b`、`dtbo_b` 和两个 `abl` 的校验值都和备份相同。
+
+- 镜像由 `python3 scripts/build_persistent_boot.py --firmware out/known-good/版本/boot.img` 生成，在 `out/persistent-boot/`。里面有原厂内核，不能公开。
+- **只含固件的 `boot.img` 不要写进 `boot_b`**：`recovery` 分区没有内核，引导程序用 `boot` 的内核去启动它，写了就进不去 recovery。
+- 判断方式（读 `abl.img`）：引导程序在普通启动时写 `androidboot.force_normal_boot=`，进 recovery 时不写。这台平板上普通启动的值是 **0**（备份的 `getprop.txt` 也是 0），所以只看有没有这一项，不看值。启动头版本 4 写在 bootconfig 里，版本 3 写在命令行里。
+- `boot` 是链式验证分区：解锁后哈希不对可以启动，但末尾的签名信息坏了就不启动。所以镜像是整个分区的大小，原厂签名块和尾部信息都留着。
+- 电脑上已核对：单元测试；用 Ghidra 模拟镜像里的机器码，两条路都跳到了该去的地方。模拟不包括缓存、内存管理和真正的引导程序。
+- 12-29 又对着引导程序查了一遍，结论都是读代码得到的：
+  - 平板上的 `abl_b`（备份 `sde.img`，2026-08-05 编译）比全量包里的旧，但启动、验证、选槽、命令行这几个函数除地址外相同，读包里那份得到的结论可以用。
+  - **这份旧 `abl` 不能换掉。** fastboot 只对白名单里的机型直接放行，不在名单里就要按序列号签名的解锁数据。旧版名单（`abl_b` 的 LinuxLoader `0x1d630`）有 23927（`0x5d77`），全量包里的新版（`0x1d730`）删了。所以不要刷包里的 `abl`，也不要在官方 recovery 里装升级包或全量包。备份的 `sde.img` 里 `_a`、`_b` 都是旧版（`dd0a5e24…`）。
+  - 跳转前清的是整个内核内存区（UEFI 变量 `KernelSize`），不是镜像头里的大小，所以接在后面的固件也在内。
+  - `fastboot boot` 和从分区启动走同一个读取函数（`LoadImageAndAuth`），所以 `macos-ram.img` 能试到同一个判断。
+  - `recovery-ram.img` 里引导程序会写 `oplusboot.mode=reboot` 一类的普通模式，原厂的启动监视器（`oplus_bsp_dfr_phoenix.ko`）240 秒后会当成安卓卡死来处理。镜像头里加了 `phx_rus_conf.main_on=0` 关掉它。真正进 recovery 时它不计时。
+- `misc` 里如果留着 `boot-recovery`，写入后的第一次开机会先进 recovery，这不是镜像的错；从 recovery 菜单里重启会清掉它。**recovery 提示清除数据时不要选。**
+- 上机顺序：先只读检查（`fastboot getvar` 看槽位；`scripts/pad_reader.py` 读 `misc`（`sda3`）开头，算 `boot_b`（`sde48`）、`recovery_b`（`sde62`）、`vendor_boot_b`（`sde59`）的校验值，和备份比）→ `fastboot boot recovery-ram.img`（同一个内核段加官方 recovery 的内容）→ `fastboot boot macos-ram.img`（要写入的同一份内容）→ 都通过、机主同意后才 `fastboot flash boot_b boot_b.img` → **先试 `fastboot reboot recovery`**，再试普通开机。前两步证明不了的是引导程序从分区进 recovery 时的那次判断，所以写入后要马上试。
+- 还原：`fastboot flash boot_b ../inputs/firmware/stock/boot_b.img`（和全量包里的相同，`e4890b8e…`）。fastboot 不依赖 `boot_b`，音量减照样能进。
+- 写入前还要看 `fastboot getvar slot-successful:b`：不是 `yes` 的话，引导程序每次启动减一次次数，减完就换到 `_a`。备份的分区表里 `_b` 是启动成功、可启动，`_a` 是不可启动。
+
 ## 等着上机试的
 
 下面这些都在现在装的镜像里，不用另找镜像。
@@ -150,6 +182,7 @@
 
 | 新功能 | 看哪里 | 正常应为 |
 | --- | --- | --- |
+| 按原厂限频 | `hw.opd2404_shell_status` | `error=0`、`owner=0`，`cap=` 随温度变 |
 | 触摸走 SPI + DMA | `hw.opd2404_input_status` 的 `gpi=`、`fw_load_ms=`、`reloads_spared=` | `gpi=1`（2 开机时拒绝，3 后来失败） |
 | 摄像头 1080p | `hw.opd2404_camera_status` 的 `convert:` | 低于 33000 us |
 | Wi-Fi 省电 | `hw.opd2404_wifi_status` 的 `power_save=`、`lost=` | `1`（2 是已自动关掉） |
@@ -257,7 +290,16 @@
 - 电池剩余时间：26C91 的 `powerd` 只读 `TimeRemaining`（代码 `0x100013cec`），65535 表示没有估计，超过 1200 分钟按 1200 显示。`AvgTimeTo…` 和 `AtWarnLevel` 它不读，只给别的程序看。
 - 9 V 快充约 3 分钟稳定在 8.73 V / 1.87 A，电池充入约 10 W。低电量充起和充满后停充没有测过。
 - 最深待机会在存储链路还在工作时断掉主供电，他的代码里没有找到先停链路的步骤，所以关着。
-- 用 Firefox 时处理器瞬时 67 到 95 °C，装软件时到过 97 °C，电池 39 到 41 °C。降频曲线是他的原样。
+- 用 Firefox 时处理器瞬时 67 到 95 °C，装软件时到过 97 °C，电池 39 到 41 °C。
+- **平板很烫（12-29 机主反映，横屏时上半部分中间）：照原厂的限频 12-29 17:41 已刷入。** 下面的数字是刷入前从内存启动时量的（`out/candidates/20261229-stock-heat/ram-boot.img`，`e171ca9b…`）。
+  - 读数：六个传感器 34 到 49 °C，表面约 39 °C，`cap=` 在 2 级和 3 级之间随温度升降（cpu7 最高 1939 或 1708 MHz）。
+  - 同一个负载（两个 perl 进程，40 秒，插电脑 USB），各测一次：装着的镜像最热的核 95.4 °C，新镜像 84.9 °C，做完的工作量少 11.5%。新镜像测时后台还开着 Firefox。刚开机、后台很忙时，新镜像也到过 95 °C。**长时间使用后外壳凉多少，还没测。**
+  - 第一版（`38a4b9cd…`）把充电接口旁的传感器读成 -8 °C，表面因此算成 58 到 60 °C，处理器被压到约 1 GHz。原因：漏了原厂对 PM8550 gpio12 的设置，改前读到 0x42=2、0x46=0x80（引脚开着，带上拉）。补上后读到 36 °C。
+  - 89 轮读数里有 4 轮失败（最后一次停在第 4 个传感器），下一轮又正常，限频沿用上次的值。原因没查。
+  - 从第一版（`38a4b9cd…`）重启进 fastboot 时卡住过一次（12-29 16:40），机主按键重启。原因不明，也可能是电脑这边的操作。改过的镜像之后重启 10 次、固定在 11 级重启 3 次都没有卡。**机主决定不再查。** 测试镜像 `out/candidates/20261229-stock-heat-level11-test/` 绝不能刷写。
+  - 原因：12-29 实测处理器平时 50 到 78 °C，最高 96.6 °C；平均占用只有 20% 到 35% 时最大核也常跑 3302 MHz。他的降频曲线到 86 °C 才开始，也不看表面温度。原厂芯片 75 °C 或表面 33 °C 就把最大核限到 2496 MHz。
+  - 原厂的配置在 `system_ext/etc/horae/*.conf`，是加密的：AES-128-CBC，密钥是 `system_ext/bin/horae` 偏移 0x11da0 的 16 字节，初值全 0；文件长度除以 16 余 4 时先去掉头 4 字节。温度分级只在通用的 `horae.conf` 里。`horae_SM8650.conf` 里也有 23927 的一组系数，和 `CAIHONG` 那份不同；这里用了 `CAIHONG` 的，原厂先读哪份没有查。
+  - 还要试：同样用法半小时，外壳还烫不烫，用起来有没有变慢。
 - 开机时钟不准的原因（2026-12-26 查清，修复已装，两次启动都有效）。查旧日志仍要按 `bootUUID` 分开。
   - 电源芯片的计数器只数秒，不记日期。它在 12-24 16:57 和 12-25 07:53 两次启动之间归零过，编译进去的校准值从此失效，每次都报 `error=5`。内核于是从编译日期（12-23）开始。
   - 随后系统的 `timed` 把时间拨到它的缓存文件 `/var/db/timed/com.apple.timed.plist` 的修改时间，也就是上次联网校时的时间，所以 12-26 23:25 那次慢了 2166 秒，连上网才对。

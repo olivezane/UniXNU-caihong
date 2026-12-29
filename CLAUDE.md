@@ -1,6 +1,7 @@
 # OPD2404: macOS on the owner's tablet
 
-[breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong) (base `83d6ea5`, v519) plus a small set of local changes. **Answer the owner in Chinese.**
+An independent port. It began as [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong) `83d6ea5` (v519); since 2026-12-29 that repository is only a reference
+(see Reference port). **Answer the owner in Chinese.**
 
 | File | Content |
 | --- | --- |
@@ -26,7 +27,7 @@ repeat this. Use only the files of the stock OTA package (path under Layout). Th
 | Boot firmware: UEFI, ABL, TZ, hypervisor, XBL, AOP and others | `STOCK/images/` |
 | Any other partition | `python3 scripts/extract_stock_ota.py PACKAGE` lists them, `--output DIR NAME` writes one and checks its SHA-256. `fsck.erofs --extract=DIR IMAGE` unpacks a file system |
 
-- Order of sources: stock firmware of this tablet, then breezeczz's code, then OnePlus/Qualcomm sources, Linux and other ports. Where they differ on a fact
+- Order of sources: stock firmware of this tablet, then OnePlus/Qualcomm sources and Linux, then other ports, breezeczz's among them. Where they differ on a fact
   about the hardware, the stock firmware is right.
 - No guessed values, and no trying numbers out on the tablet, while the answer can be read. If it is not in the firmware, say so and name what you searched.
 - Name the stock source (file and function, node or offset) in the code comment or in `CHANGES.md`.
@@ -58,6 +59,8 @@ The device tree and vendor firmware must come from this tablet (`proprietary-fil
 
 **Never**
 - Never run `fastboot flash partition`: the bootloader calls its erase function on the whole storage unit before it writes the table (read in the code of `abl_b`).
+- Never replace the bootloader of the tablet: no `abl` from the stock package, no system update or package installed in the recovery. `abl` of 17.0.0.101 no longer
+  allows fastboot on project 23927, the installed older one does (`dd0a5e24…`, both slots), and fastboot is the only way back.
 - Do not run `scripts/pad_remote_boot.*`, `scripts/install_pad_ufs.py`, `scripts/prepare_pad_ufs_gpt.py`: they expect his Android, slot A and partitions.
 - Never commit `device.json` (real serial, marked `skip-worktree`), vendor firmware, panel colour data, `.cache/ssh/tablet`, `out/pad-reader/boot.img`,
   camera pictures or hardware logs (they name nearby networks).
@@ -68,20 +71,22 @@ The device tree and vendor firmware must come from this tablet (`proprietary-fil
 - Do not run the full `ioreg -l` on the tablet; `ioreg -r -c CLASS -d1` is fine.
 
 **How to work**
-- **Then his original.** The stock firmware decides how the hardware works, his port how it is done in macOS. Try his version on the tablet before you change it, and keep only changes that fixed a fault seen here. Parts of the old port are
-  allowed; new faults in things that already worked are not. Look in the archive's `HANDOFF.md` before you add or remove a local change.
-- **A start that hangs now and then is a failure** (the owner, 2026-12-26). Find the cause; only many starts in a row under the same conditions prove a fix.
+- **Know why the present code is as it is.** Most drivers still come from breezeczz's v519. Before you replace a part, find out why it is as it is (`git log`, `CHANGES.md`), and keep only
+  changes that fixed a fault seen here or follow the stock firmware. His version is not a standard to return to. New faults in things that already worked are not allowed. Look in the
+  archive's `HANDOFF.md` before you add or remove a change.
+- **Do not chase a hang that happened once or comes back only rarely** (the owner, 2026-12-29; replaces the rule of 2026-12-26). No series of restarts for it. Check your own command first,
+  note in one line of `HANDOFF.md` what was seen, and go on. Look for the cause only when it comes back often or the owner asks.
 - Try new builds with `fastboot boot out/first-boot/ram-boot.img`, which writes nothing. Flash the boot area only when the owner asks.
 - Read the boot record before you flash: a panic text survives a start, but not a flash of the boot area.
 - Do not claim anything as verified on hardware unless it was observed on this tablet.
-- Keep local changes small, so that his updates merge easily.
+- Keep changes small and easy to switch off.
 
 ## Layout
 
 | Path | Content |
 | --- | --- |
 | branch `main` | This port, the only branch. |
-| `upstream/main` | breezeczz. Pushing to it is disabled. |
+| commit `83d6ea5` | breezeczz v519, where this port began. In the history of `main`; there is no `upstream` remote any more. |
 | `../../caihong-macos-archive-20261224/` | The old port with images, logs and its `HANDOFF.md`. **Do not change or delete it.** Its image 107 still boots this tablet. |
 | `../inputs/backup/opd2404-stock/` | Stock partition backup with both GPT copies. Do not delete. |
 | `../inputs/firmware/`, `../inputs/gpu-firmware/v17.0.0.101/` | Vendor files from this tablet's firmware. |
@@ -105,8 +110,13 @@ From the official [porting records](https://unixnu.com/porting/records) and [dev
 5. In `HANDOFF.md`, correct the topic in place: state, result, lesson. No diary, no list of superseded images.
 6. Commit, then run `python3 ../UniXNU/scripts/porting-record.py check --device .` and the same with `--base <last published commit>`.
 
-His updates: `git fetch upstream && git merge upstream/main`. In a conflict every document (`*.md`), `porting.toml` and `proprietary-files.txt` stay ours, and
-`setup-host.json` and his two debugging guides stay deleted. Read his changes first (`git show upstream/main:FILE`) and take over what is new in one sentence.
+### Reference port
+
+breezeczz's repository is one reference among others (the owner, 2026-12-29). Do not merge, fetch or follow it, and add no remote for it.
+
+- Read v519 with `git show 83d6ea5:FILE`. It is under BSD-2-Clause-Patent; keep his copyright and license notices in the code that came from it.
+- From `6543608` (2026-12-28) on his license forbids redistribution and excludes Claude. Do not open, compare or copy anything newer than v519. If the owner wants something from it, tell them this first.
+- What he does is a hint, not evidence: check it against the stock firmware and on this tablet.
 
 ## Build
 
@@ -124,6 +134,9 @@ The full commits are in `configs/companion-pins.toml`; `build_first_boot.sh` sto
 - `build_first_boot.sh` builds everything; `--kernel` keeps the firmware, `--payload-only` the kernel too, `--system` also makes `userdata-system.img` for another macOS build.
 - Boot area and macOS must be of one build: the kernel starts only the system it was signed for. For a new build also renew the interface tables
   (`gen_pad_26c91_abi.py`), the trust lists (`build_base_addon.py`) and the fixed BuildID in `coreos/SystemVersion.plist`.
+- The tablet starts from `boot_b`: the stock kernel for the recovery, our firmware for macOS (`HANDOFF.md`). When the firmware changed (another `boot.img`), build it again with
+  `scripts/build_persistent_boot.py`, flash it only with the owner's yes, then restore the flag of the slot with `scripts/pad_slot_success.py`: without it the tablet stops in fastboot after 7 starts.
+  Never flash a `boot.img` that holds only our firmware: the recovery would no longer start.
 - The kernel command line must stay below 1000 bytes and is nearly full: to add an argument, drop one. Leave out `-v` and `vc-text=1`; they slow the start to minutes.
 - The carrier is built with `--no-charger-adsp`; the default firmware build cannot boot from internal storage.
 - After `fastboot flash userdata userdata.img` (erases all data) the account is `unixnu` again. Log in on the tablet and grow the data volume: `diskutil apfs resizeContainer <container of /System/Volumes/Data> 0`.

@@ -767,6 +767,7 @@ extern "C" void opd2404_cpufreq_start(void) __attribute__((weak_import));
 extern "C" void opd2404_cpu_idle_start(void) __attribute__((weak_import));
 extern "C" void opd2404_sleep_start(void) __attribute__((weak_import));
 extern "C" void opd2404_thermal_start(void) __attribute__((weak_import));
+extern "C" void opd2404_shell_temp_start(void) __attribute__((weak_import));
 extern "C" void opd2404_audio_start(void) __attribute__((weak_import));
 extern "C" void opd2404_camera_start(void) __attribute__((weak_import));
 extern "C" void opd2404_usb_start(void) __attribute__((weak_import));
@@ -838,6 +839,7 @@ void native_legacy_display_late_probe(void) {
     if (opd2404_cpu_idle_start) opd2404_cpu_idle_start();
     if (opd2404_sleep_start) opd2404_sleep_start();
     if (opd2404_thermal_start) opd2404_thermal_start();
+    if (opd2404_shell_temp_start) opd2404_shell_temp_start();
     if (opd2404_audio_start) opd2404_audio_start();
     if (opd2404_camera_start) opd2404_camera_start();
     if (opd2404_usb_start) opd2404_usb_start();

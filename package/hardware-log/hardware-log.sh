@@ -9,7 +9,7 @@ first=${HARDWARE_LOG_FIRST:-75}
 rounds=${HARDWARE_LOG_ROUNDS:-0} pause=${HARDWARE_LOG_PAUSE:-60} limit=${HARDWARE_LOG_LIMIT:-6000000} keep=20
 # Left out on purpose: dpu_regs, dpu_dump and dpu_detach read the display's registers, which may be without a clock; sgi_probe sends an interrupt.
 all="last_reset random hw_probe psci_status input_status sensors_status camera_status audio_status bluetooth_status wifi_status usb_status dp_status
-    charger_status smc_status thermal_status cpufreq_status cpu_idle sched_status sleep_status watchdog_status buttons_status backlight_status
+    charger_status smc_status thermal_status shell_status cpufreq_status cpu_idle sched_status sleep_status watchdog_status buttons_status backlight_status
     display_pacing dpu_power iris33_status ufs_stats ufs_mcq ufs_ice ufs_wb aks_status haptics_status pencil_status
     panel_hz gpu_min_level gpu_max_level display_sleep wifi_log"
 often="input_status camera_status charger_status thermal_status sleep_status ufs_stats usb_status"
