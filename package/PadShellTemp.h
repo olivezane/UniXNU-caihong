@@ -139,6 +139,37 @@ inline uint32_t padCpuLevelKHz(int level, unsigned domain)
     return level < 0 || level > 11 || domain >= kPadCpuDomains ? 0u : kPadCpuLevelKHz[level][domain];
 }
 
+// globalPolicy, gpu, and thermal_gpulevel, maxGpuFreq: level 3 = 500 MHz, level 4 = 366 MHz. 0 = no limit.
+inline uint32_t padGearGpuMHz(int place)
+{
+    const int gear = place - 1;
+    return gear < 11 ? 0u : (gear < 14 ? 500u : 366u);
+}
+
+// globalPolicy, brightness, is an index into temperature_limit_nit of system_ext/etc/display_brightness_config_common.xml
+// (oplus-services.jar, OplusFeatureTemperatureLimitBrightness: getConfigNit looks it up, postProcess lowers only what is
+// brighter). In nits, 0 = no limit. Gears 5 to 7 allow 1100 and 800, more than macOS asks for in normal use.
+inline uint32_t padGearNits(int place)
+{
+    constexpr uint16_t nits[] = {0, 0, 0, 0, 0, 1100, 1100, 800, 600, 450, 350, 250, 100, 100, 100, 100, 100, 100, 100, 100};
+    return place < 1 || place > 20 ? 0u : nits[place - 1];
+}
+
+// Backlight level that gives this many thousandths of a nit, rounded down. The curve rises in both columns.
+template <typename Point, unsigned N>
+inline uint32_t padLevelForMilliNits(const Point (&curve)[N], uint32_t milliNits)
+{
+    for (unsigned i = 0; i + 1u < N; ++i) {
+        const Point &a = curve[i], &b = curve[i + 1u];
+        if (milliNits < b.realMilliNits) {
+            if (milliNits <= a.realMilliNits) return a.blLevel;
+            return a.blLevel + uint32_t(uint64_t(milliNits - a.realMilliNits) * (b.blLevel - a.blLevel) /
+                                        (b.realMilliNits - a.realMilliNits));
+        }
+    }
+    return curve[N - 1u].blLevel;
+}
+
 // Lower of two limits, 0 = none.
 inline uint32_t padLowerCap(uint32_t a, uint32_t b)
 {

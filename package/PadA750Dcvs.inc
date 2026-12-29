@@ -18,6 +18,7 @@ extern "C" int opd2404_gpu_measured_bw;
 extern "C" int opd2404_gpu_ifpc_pause;
 extern "C" int opd2404_gpu_min_level;
 extern "C" int opd2404_gpu_max_level;
+extern "C" volatile uint32_t opd2404_stock_gpu_mhz __attribute__((weak_import)); // PadShellTemp.cpp
 extern "C" int opd2404_gpu_bcl;
 static uint64_t padPendingDisplayWait;
 static uint64_t padPendingSubmitWake;
@@ -45,6 +46,15 @@ extern "C" volatile uint32_t native_adreno_recovery[8];
 extern "C" volatile uint32_t native_adreno_recover_trace[4];
 extern "C" volatile uint32_t native_adreno_unstick[15];
 
+// Highest level the surface temperature allows (stock thermal_gpulevel), padTopLevel without a limit.
+static unsigned padSurfaceCap()
+{
+    const uint32_t mhz = &opd2404_stock_gpu_mhz ? __atomic_load_n(&opd2404_stock_gpu_mhz, __ATOMIC_RELAXED) : 0u;
+    unsigned cap = padTopLevel;
+    while (mhz && cap > 1u && padGpuMHz[cap] > mhz) --cap;
+    return cap;
+}
+
 // Only the governor submits HFI votes. The display workloop coalesces retries
 // for its current sampling interval and wakes the governor if it can accelerate.
 static void padSignalDisplayWait()
@@ -63,7 +73,8 @@ static void padNotifyGpuSubmit()
 {
     if (opd2404_display_input_activity) opd2404_display_input_activity(1u << 2);
     if (!__atomic_load_n(&padA750GraphicsReady, __ATOMIC_RELAXED)) return;
-    if (__atomic_load_n(&native_gpu_dcvs[1], __ATOMIC_RELAXED) > 5u) return;
+    const uint32_t current = __atomic_load_n(&native_gpu_dcvs[1], __ATOMIC_RELAXED);
+    if (current > 5u || current >= padSurfaceCap()) return;
     const uint64_t now = mach_absolute_time();
     uint64_t empty = 0;
     if (__atomic_compare_exchange_n(&padPendingSubmitWake, &empty, now, false,
@@ -1049,6 +1060,9 @@ static void padGovernA750()
             if (maxLvl >= 1 && unsigned(maxLvl) < activeCap) activeCap = unsigned(maxLvl);
             if (minLvl >= 1 && unsigned(minLvl) <= ceiling && target < unsigned(minLvl)) target = unsigned(minLvl);
             if (maxLvl >= 1 && unsigned(maxLvl) <= ceiling && target > unsigned(maxLvl)) target = unsigned(maxLvl);
+            const unsigned surface = padSurfaceCap();
+            if (surface < activeCap) activeCap = surface;
+            if (target > surface) target = surface;
         }
         if (observed) {
             window += ns;

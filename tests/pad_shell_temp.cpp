@@ -74,5 +74,13 @@ int main()
         uint32_t before = UINT32_MAX;
         for (int q = -1; q < kPadGears; ++q) { const uint32_t c = padCpuLevelKHz(padGearCpuLevel(q), d); if (c) { assert(c <= before); before = c; } else assert(before == UINT32_MAX); }
     }
+    // GPU and brightness, by tempGear (place - 1).
+    for (int g = -1; g < 20; ++g) assert(padGearGpuMHz(g + 1) == (g < 11 ? 0u : g < 14 ? 500u : 366u));
+    const struct { int degrees; uint32_t nits; } light[] = {{20,0},{35,0},{37,1100},{40,800},{41,600},{43,450},{45,350},{47,250},{49,100},{90,100}};
+    for (auto &l : light) assert(padGearNits(padGearPlace(-1, l.degrees * 1000)) == l.nits);
+    assert(!padGearNits(-1) && !padGearNits(21));
+    const struct { uint32_t blLevel, realMilliNits; } curve[] = {{0,0},{2,2000},{100,100000},{200,400000}};
+    assert(padLevelForMilliNits(curve, 0) == 0 && padLevelForMilliNits(curve, 2000) == 2 && padLevelForMilliNits(curve, 250000) == 150);
+    assert(padLevelForMilliNits(curve, 249999) == 149 && padLevelForMilliNits(curve, 400000) == 200 && padLevelForMilliNits(curve, 9000000) == 200);
     puts("all right");
 }

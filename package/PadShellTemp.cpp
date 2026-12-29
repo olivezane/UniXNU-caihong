@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Reads the thermistors behind the case and gives PadCpuFreq.cpp the CPU limits of the stock firmware.
+// Reads the thermistors behind the case and gives CPU, GPU and backlight the limits of the stock firmware.
 // Rules and their stock sources: PadShellTemp.h. Boot argument opd2404-stock-heat: bit 0 = limit from the chip
-// temperature, bit 1 = limit from the surface temperature. Default 3, 0 switches both off.
+// temperature, bit 1 = limit from the surface temperature, bit 2 = also for the GPU, bit 3 = also for the brightness.
+// Default 15, 0 switches all off. Bits 8 to 15 hold this tempGear (1 to 19) instead of the measured one: test images only.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -12,8 +13,10 @@
 #include "PadShellTemp.h"
 
 extern "C" bool opd2404_gop_asleep(void) __attribute__((weak_import));
+extern "C" void opd2404_backlight_set_cap(uint32_t milliNits) __attribute__((weak_import)); // PadBacklightService.cpp, 0 = none
 extern "C" {
 volatile uint32_t opd2404_stock_cap_khz[kPadCpuDomains];
+volatile uint32_t opd2404_stock_gpu_mhz; // PadA750Dcvs.inc, 0 = none
 void opd2404_shell_temp_start(void);
 unsigned opd2404_shell_temp_report(char *out, size_t size);
 }
@@ -41,7 +44,7 @@ struct Channel {
 Channel gAdc;
 
 enum Error : uint32_t { kOk, kNoMap, kNoChannel, kNotOurs, kBus, kBusy, kNoEnd, kBadValue };
-volatile uint32_t gStarted, gMode = 3, gError, gOwner = 0xff, gRounds, gFailed, gBadSensor, gGpio = 0xffffu; // gpio12 as found: pull << 8 | enable
+volatile uint32_t gStarted, gMode = 15, gNits, gError, gOwner = 0xff, gRounds, gFailed, gBadSensor, gGpio = 0xffffu; // gpio12 as found: pull << 8 | enable
 volatile int32_t gSensorMc[kPadShellSensors], gFaceMc[kPadShellFaces], gShellMc = kPadShellNone, gPlace = -1, gLevel = -1;
 
 bool mapWindow(Window &w, uint64_t pa, uint64_t size)
@@ -250,9 +253,13 @@ void shellThread(void *, wait_result_t)
             const int32_t mc = __atomic_load_n(&opd2404_thermal_now[g], __ATOMIC_RELAXED);
             if (mc > chip) chip = mc;
         }
-        // Test images only: bits 8 to 15 of opd2404-stock-heat hold this level (1 to 11) instead of the measured one.
         const int held = int((gMode >> 8) & 0xffu);
-        const int surfaceLevel = held >= 1 && held <= 11 ? held : padGearCpuLevel(place);
+        const int used = held >= 1 && held <= 19 ? held + 1 : place;
+        const int surfaceLevel = padGearCpuLevel(used);
+        __atomic_store_n(&opd2404_stock_gpu_mhz, gMode & 4u ? padGearGpuMHz(used) : 0u, __ATOMIC_RELAXED);
+        const uint32_t nits = gMode & 8u ? padGearNits(used) : 0u;
+        if (nits != gNits && &opd2404_backlight_set_cap) opd2404_backlight_set_cap(nits * 1000u);
+        gNits = nits;
         const int chipLevel = (gMode & 1u) && chip >= kPadJunctionLimitMc ? 0 : -1;
         gLevel = surfaceLevel > chipLevel ? surfaceLevel : chipLevel;
         for (unsigned d = 0; d < kPadCpuDomains; ++d) {
@@ -270,7 +277,7 @@ extern "C" void opd2404_shell_temp_start(void)
 {
     uint32_t expected = 0;
     if (!__atomic_compare_exchange_n(&gStarted, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-    uint32_t mode = 3;
+    uint32_t mode = 15;
     PE_parse_boot_argn("opd2404-stock-heat", &mode, sizeof(mode));
     gMode = mode;
     for (auto &mc : gSensorMc) mc = kPadShellNone;
@@ -287,12 +294,12 @@ extern "C" unsigned opd2404_shell_temp_report(char *out, size_t room)
     const int n = snprintf(out, room,
         "mode=%u error=%u(sensor %u) owner=%u gpio12=%#x rounds=%u failed=%u\n"
         "skin=%d pa1=%d pa2=%d charge=%d wlan=%d tof=%d front=%d frame=%d back=%d shell=%d\n"
-        "gear=%d level=%d cap=%u/%u/%u/%uMHz\n",
+        "gear=%d level=%d cap=%u/%u/%u/%uMHz gpu=%uMHz nits=%u\n",
         gMode, gError, gBadSensor, gOwner, gGpio, gRounds, gFailed,
         tenths(gSensorMc[0]), tenths(gSensorMc[1]), tenths(gSensorMc[2]), tenths(gSensorMc[3]), tenths(gSensorMc[4]),
         tenths(gSensorMc[5]), tenths(gFaceMc[0]), tenths(gFaceMc[1]), tenths(gFaceMc[2]), tenths(gShellMc),
         gPlace < 1 ? -1 : gPlace - 1, gLevel,
         opd2404_stock_cap_khz[0] / 1000, opd2404_stock_cap_khz[1] / 1000, opd2404_stock_cap_khz[2] / 1000,
-        opd2404_stock_cap_khz[3] / 1000);
+        opd2404_stock_cap_khz[3] / 1000, opd2404_stock_gpu_mhz, gNits);
     return n > 0 ? (static_cast<size_t>(n) < room ? unsigned(n) : unsigned(room - 1)) : 0;
 }

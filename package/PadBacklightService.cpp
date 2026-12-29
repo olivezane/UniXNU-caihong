@@ -13,6 +13,7 @@
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
+#include "PadShellTemp.h"
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" int opd2404_backlight_get_level(int32_t *outLevel);
@@ -68,6 +69,9 @@ static constexpr BrightnessKnot kBrightnessCurve[] = {
 constexpr unsigned kCurveCount = sizeof(kBrightnessCurve) / sizeof(kBrightnessCurve[0]);
 
 volatile uint64_t gRequest = 0;
+volatile uint32_t gCapGoal = kMaxLevel; // highest level the surface temperature allows (PadShellTemp.cpp)
+IOTimerEventSource *volatile gCapTimer = nullptr;
+constexpr uint32_t kCapStep = 6u;       // levels for each step of kStepMs, so that the change is not seen as a jump
 
 uint64_t nowAbs() { return mach_absolute_time(); }
 
@@ -139,6 +143,8 @@ class PadBacklightService : public IOService {
     uint32_t to = kMaxLevel / 2u;
     uint64_t startTime = 0;
     uint64_t period = 0;
+    uint32_t cap = kMaxLevel;
+    IOTimerEventSource *capTimer = nullptr;
 
     static inline const OSMetaClass *gAppleClass = nullptr;
     static inline bool gImpersonating = false;
@@ -234,10 +240,24 @@ class PadBacklightService : public IOService {
     }
 
     void applyHardwareLevel(uint32_t next) {
-        const int rc = opd2404_backlight_set_level(next);
+        // macOS keeps the level it asked for; only the light is lowered.
+        const int rc = opd2404_backlight_set_level(next < cap ? next : cap);
         opd2404_backlight_service_stats[5] = rc;
         opd2404_backlight_service_stats[6] = opd2404_backlight_service_stats[6] + 1;
         level = next;
+    }
+
+    static void capStep(OSObject *owner, IOTimerEventSource *sender) {
+        PadBacklightService *self = static_cast<PadBacklightService *>(owner);
+        if (!self) return;
+        const uint32_t goal = __atomic_load_n(&gCapGoal, __ATOMIC_ACQUIRE);
+        const uint32_t shown = self->level < self->cap ? self->level : self->cap;
+        uint32_t next = goal;
+        if (goal < shown && shown - goal > kCapStep) next = shown - kCapStep;
+        else if (goal > self->cap && shown < self->level && goal - self->cap > kCapStep) next = self->cap + kCapStep;
+        self->cap = next;
+        if ((self->level < next ? self->level : next) != shown) self->applyHardwareLevel(self->level);
+        if (next != goal) sender->setTimeoutMS(kStepMs);
     }
 
     static void fadeStep(OSObject *owner, IOTimerEventSource *sender) {
@@ -282,6 +302,8 @@ public:
         fadeTimer = IOTimerEventSource::timerEventSource(this, &PadBacklightService::fadeStep);
         if (!loop || !requestTimer || !fadeTimer) return false;
         if (loop->addEventSource(requestTimer) || loop->addEventSource(fadeTimer)) return false;
+        capTimer = IOTimerEventSource::timerEventSource(this, &PadBacklightService::capStep);
+        if (capTimer && loop->addEventSource(capTimer) != kIOReturnSuccess) OSSafeReleaseNULL(capTimer);
 
         int32_t cur = -1;
         if (opd2404_backlight_get_level(&cur) == 0 && cur >= 0 && cur <= static_cast<int32_t>(kMaxLevel)) {
@@ -306,6 +328,10 @@ public:
         publishLevel(level);
         registerService();
         opd2404_backlight_service_stats[0] = impersonated ? 4 : 3;
+        if (capTimer) {
+            __atomic_store_n(&gCapTimer, capTimer, __ATOMIC_RELEASE);
+            capTimer->setTimeoutMS(kStepMs); // a limit set before now
+        }
         return true;
     }
 
@@ -353,6 +379,12 @@ OSDefineDefaultStructors(PadBacklightService, IOService)
 #else
 OSDefineMetaClassAndStructors(PadBacklightService, IOService)
 #endif
+
+// Highest brightness in thousandths of a nit, 0 = no limit. From any thread.
+extern "C" void opd2404_backlight_set_cap(uint32_t milliNits) {
+    __atomic_store_n(&gCapGoal, milliNits ? padLevelForMilliNits(kBrightnessCurve, milliNits) : kMaxLevel, __ATOMIC_RELEASE);
+    if (IOTimerEventSource *timer = __atomic_load_n(&gCapTimer, __ATOMIC_ACQUIRE)) timer->setTimeoutMS(kStepMs);
+}
 
 extern "C" void opd2404_backlight_service_start(void) {
     opd2404_backlight_service_stats[0] = 1;
