@@ -35,6 +35,8 @@
 | 系统名报 `Mac OS X` | `opd2404-os-name-view.patch`、附加包 `coreos/` | 苹果服务器对 `macOS` 返回 503。BuildID 写死为 26C91 的，换版本要改 |
 | 不报处理器频率 | `opd2404-no-cpu-frequency.patch` | 2026-12-27 已刷入，核对过：内核对 `hw.cpufrequency` 和 `hw.busfrequency` 回答“没有”（errno 2）。`hw.cpufrequency`（连同 `_min`、`_max`）和 `hw.busfrequency` 原来都是 0（2026-12-27 在平板上读到）；苹果芯片的正式版内核没有这几项，现在也这样回答。参考项目说有的安装程序见到 0 会拒绝安装，本机没有遇到过。关：从 `patches/xnu/edge-series` 删掉这一行 |
 | 认识 macOS 27 的“占用者提示”（0x200） | `patches/xnu/opd2404-kqueue-owner-probe.patch` | **没有上机验证。** 针对 `locationd`、`mds_stores` 的崩溃（见 `HANDOFF.md` 的“小问题”）。26C91 的 libdispatch 1605.60.5 在 `_dispatch_event_loop_wait_for_ownership`（0x1855c56a0）确实发 0x388，其中 0x200 是新的；我们的内核是 macOS 26 的，不认识，把询问当成唤醒留了下来。补丁照 26C91 自己的内核（xnu-13432.61.2）重写：不留记录、不报错、不唤醒；没有占用者也没有服务线程时，把查到的线程暂记为占用者，让它得到等待者的优先级；普通的线程请求一来就撤销暂记。各处地址写在补丁开头。没有用 GuangYiDing `2e9f51f` 的写法（只丢掉询问，占用者得不到优先级）；这个标志最早由 yzddmr6 找到。测试 `tests/test_pad_kqueue_owner_hint.py` 运行内核里的真实函数。关：从 `patches/xnu/edge-series` 去掉这一行 |
+| 子进程不继承的文件（`FD_CLOFORK`）和按进程查身份 | `patches/xnu/opd2404-darwin26-fcntl-persona.patch` | **没有上机验证。** 26C91 的内核有、我们的源码没有的两个接口，照它的机器码补：`fcntl` 的 `F_DUPFD_CLOFORK`（115）、`F_GETFD`/`F_SETFD` 的标志 2；`persona` 的第 10 号操作（按审计令牌查进程的身份，只有 root、查自己、或有 `com.apple.private.persona-proc-info` 权限的程序能用）。原来都回“参数错误”。本机日志里没见过因此报错的程序。思路来自 xin1104 `e8192188`。测试 `tests/test_pad_clofork_persona.py` 运行内核里的真实代码。关：从 `patches/xnu/edge-series` 去掉这一行 |
+| 联合挂载的卷里按编号找路径 | `patches/xnu/opd2404-volfs-union.patch` | **没有上机验证。** 上层卷找不到这个编号时再到下层找，和内核里的 `vnode_getfromid` 一样；原来直接回“没有这个文件”。来自 xin1104 `e8192188`。测试同上。关：从 `edge-series` 去掉这一行 |
 | 程序用短路径启动 | `opd2404-exec-firmlink-path.patch` | 否则 Firefox 的网页进程读不了自己的文件 |
 | 沙盒里可加载显卡驱动 | `upstream-macos-gpu-bundles-sandbox-map.patch` | 官方补丁，原样。Safari 靠它用上显卡。关：`gpu-bundle-mmap=0`。UniXNU 更新后可删 |
 | 占位服务 | `unixnu-absentd`（`stage_pad_dualmode.py --absentd`） | 让 `mobileactivationd`、`cryptexd` 不再每 10 秒重试。它每次开机的崩溃报告是正常的 |
@@ -54,6 +56,10 @@
 | 视频不再卡死屏幕 | `PadDpuPlanes.h`、`PadDpuVideo.inc`、`PadDpuScanout.inc` | 接受软件解码的画面，最多放大 8 倍；仍不能显示的视频层留黑，不拒绝整帧 |
 | 亮屏马上有画面 | `PadDpuScanout.inc`（`padBlankForSleep`）、`PadDpuVblank.inc`、`PadLegacyDisplay.cpp` | 熄屏前留住当前画面。中途锁屏或系统自己关了显示时仍为黑色 |
 | 其他分辨率下的指针 | `PadDpuRm.h`、`PadDpuScanout.inc` | 指针不缩放，画面不再停住 |
+| 亮度滑块到 0 时留着最暗的背光 | `PadBacklight.cpp`（`kMinLevel`）、`tests/test_pad_backlight.py` | **没有上机验证。** 机主 12-29 要的。低于 2 级的请求都显示成 2 级（约 2.33 尼特），原来 0 是关背光，屏幕全黑后找不到滑块。原厂最低也是 2 级：`live.dts` 的 `Dual dsi csot nt36532 video mode panel with DSC`（`qcom,mdss-dsi-bl-min-level`）和 `display_brightness_config_csot-novatek.xml`（`min="2"`）。熄屏和睡眠照旧关背光。macOS 关屏前会先发 0（`out/logs/panic-0753/trace.txt`），所以请求 0 不改动醒来时要恢复的亮度。关：`kMinLevel` 改为 0 |
+| 外接显示器只报 sRGB | `PadExternalDisplay.cpp` | **没有上机验证，本机还没接过外接显示器。** 原来还报 P3、10 位、PQ、HLG，HLG 的分数最高；但 `PadDp.cpp` 一直只发 8 位普通 RGB，也不发 HDR 信息，系统选了那几种颜色就会不对。没有开关 |
+| 显示没准备好时不再当成准备好 | `PadDpuState.h`、`PadDp.cpp`、`PadExternalDisplay.cpp`、`PadDpuScanout.inc` | **没有上机验证。** 失败码 `0xdead…` 的最高位也是 1，原来只看这一位。正常启动没有区别。测试 `tests/test_pad_display_state.py` |
+| 画面卡死 24 秒后重启，现在真的有效 | `PadDpuScanout.inc`、`PadDpuVblank.inc` | **没有上机验证。** 卡住的时刻记的是物理计数器，看门狗拿虚拟计数器去比，两者可以差很多。现在用同一个。同时补上：放弃等待的那一帧时，两处没有清掉“卡住”的标记（总线不在线、驱动停止），否则画面静止 24 秒会误重启。测试同上。没有开关 |
 | 颜色数据 | `PadDpuColor.inc` | 取自本机 `vendor.img`，不能提交 |
 
 ## 显卡（`patches/native-metal/`、`patches/mesa/`）
@@ -67,6 +73,7 @@
 | `opengl-depth-once` | Firefox 滚动时闪烁 | `tablet_gl_depth_check.sh` |
 | `hdr-movie-formats` | HDR 视频黑屏 | `tablet_hdr_check.sh` |
 | `opd2404-a7xx-ir3-quirks`、`caihong-cache-revision` | 他的着色器编译器补丁，以及换掉旧缓存 | - |
+| 显卡没起来时不再反复重启 | `PadA750Graphics.inc`、`PadUfsBootTrace.inc` | **没有上机验证。** 原来不管成不成都标记“显卡在用”，看门狗等不到显卡就重启（`gpu-hfi-dead`），于是反复重启。现在只有成功才标记，最后一步失败还会关掉显卡中断；失败的报告照样写进启动记录。没有显卡时能不能进桌面没有试过。没有开关 |
 
 ## 视频
 
@@ -91,7 +98,9 @@
 | 启动音频处理器 | `PadAdsp.cpp`、`PadAdspFirmware.*` | 电量、充电、扬声器都靠它。固件每次从平板的 `modem_b` 读 |
 | 音量 | `PadAudioPlugIn.c`、`PadAudioLoudness.h` | 范围到 -63.5 dB，初始一半，重启后保留；50% 以上最多加 6 dB，带限幅 |
 | 麦克风断音 | `PadAudioPlugIn.c` | 输入等 1440 帧，原来 192 |
-| 音频处理器丢了“播完”的通知，扬声器自己恢复 | `PadAudioQueue.h`、`PadAudio.cpp` | **没有上机验证。** 原来每丢一次就少一个缓冲区，丢满 4 次就没有声音，到下次重新开始播放才恢复。现在按编号核对：后面的编号到了，前面丢的也算播完，声音不断；1 秒没有任何通知，或发送全被拒绝，就清空重来，断约 1 秒。原厂依据：`libar-gsl.so` 等缓冲区播完的时限是 1000 ms（0x34424），通知里同一个字段就是缓冲区编号（0x37acc）。DisplayPort 和耳机输出没有改，仍是旧做法。测试 `tests/test_pad_audio_queue.py` 运行真实的函数。看音频状态里的 `resync=`、`lost=`、`stale=` |
+| 音频处理器丢了“播完”的通知，扬声器自己恢复 | `PadAudioQueue.h`、`PadAudio.cpp` | **没有上机验证。** 原来每丢一次就少一个缓冲区，丢满 4 次就没有声音，到下次重新开始播放才恢复。现在按编号核对：后面的编号到了，前面丢的也算播完，声音不断；1 秒没有任何通知，或发送全被拒绝，就清空重来，断约 1 秒。原厂依据：`libar-gsl.so` 等缓冲区播完的时限是 1000 ms（0x34424），通知里同一个字段就是缓冲区编号（0x37acc）。DisplayPort 和耳机输出见下一行。测试 `tests/test_pad_audio_queue.py` 运行真实的函数。看音频状态里的 `resync=`、`lost=`、`stale=` |
+| DisplayPort 和耳机输出同样自己恢复 | `PadAudio.cpp`、`tests/test_pad_audio_queue.py` | **没有上机验证。** 和扬声器用同一套代码，三路各跑同样的七种情况。播放序号跨次播放继续，不再从 0 开始，所以上一次迟到的通知不会算到新的一次。没有开关 |
+| 音频服务没准备好时问满 15 秒 | `PadPmicGlink.cpp`（`audioState`） | **没有上机验证。** 原来问三次就放弃，服务很快回答“还没好”时约 1.5 秒就用完。原厂问 10 秒，不限次数（`spf_core_dlkm.ko` 的 `spf_core_is_apm_ready`、`spf_core_add_child_devices`） |
 | 照片颜色、曝光、噪点 | `PadCameraPicture.h` | 代替他的换算、曝光和白平衡。测试 `tablet_camera_mic.sh` |
 | 偶尔没有摄像头 | `PadCamera.cpp`、`PadVirtualUvc.cpp` | 来自旧移植 |
 | 1920x1080 | `convertLarge` | **未上机。** 关：`opd2404-camera-1080=0` |
@@ -132,6 +141,7 @@
 | 供电请求用完就释放 | `PadUsbDwc3.cpp`、`PadAudio.cpp` | 否则视频驱动偶尔拿不到供电 |
 | 电池循环次数 | `PadBattery.h`、`PadBattery.cpp`、`PadPmicGlink.cpp` | 本机读数是 0，2026-12-26 用同一条回复里的剩余容量、满充容量、健康度核对过位置（见 `HANDOFF.md`），原厂界面用的也是这个计数。另报 `gauge_left`、`gauge_full`、`gauge_health`、`charger_cycle`。按 `oplus_chg_v2.ko` 的 `oem_read_buffer` 和 `oplus_sm8350_get_batt_cc` 替换最后一次只读查询。无效回复或超时后，下轮起退回属性 15，通道重连前不重试。设 `useLegacyCycles` 初值为 true 可关闭。充电控制不变 |
 | 电池剩余时间 | `PadBattery.h`（`PadBatteryTimes`）、`PadBattery.cpp` | 本机实测：拔电约 70 秒后 `pmset -g batt` 显示 4:20，随电流变化到 3:50，和电量除以电流相符；接电脑 USB 时没有估计。**充满时间和低电量标志还没看过**。按电量计的电量和平均电流估算，报 `TimeRemaining`、`AvgTimeToEmpty`、`AvgTimeToFull`；用电池且不高于 10% 时报 `AtWarnLevel`。原厂没有可用的值：`oplus_chg_v2.ko` 的 `battery_psy_get_prop`（0x3434）把“耗尽时间”写死为 3600，“充满时间”是上层写进去的。充电控制不变。测试 `tests/pad_battery_times.cpp`。关：去掉 `refresh` 里 `times.update` 起的 5 行 |
+| 没有电池读数时不编数字 | `PadSensorHid.inc` | **没有上机验证。** 电压、电流两个传感器原来在没有读数时报 3850 mV、500 mA，电流为 0 也报 500 mA。现在没有读数就不报，0 就报 0。没有开关 |
 | 开机时间不靠联网也准 | `package/PadClockOffset.h`、`KernelSupport.c` 的 `kern.monotoniclock_offset_usecs` | 12-27 已刷入，两次启动在联网前只差 0.19 和 0.24 秒，之前是 2166 秒。关机很久再开还没试过。系统的 `timed` 每次开机都丢掉自己的缓存，因为内核没有这个值；现在有了，它就用缓存加上电源芯片计数器走过的秒数算出时间。能写的人和 `settimeofday` 相同（`com.apple.private.settime` 或 root），只存在内存里。原厂把差值存在 `/mnt/vendor/persist/time`（`time_daemon`），电源芯片里没有这一格（`live.dts` 的 `sdam@7000`、`sdam@7100`），所以不往芯片里写。计数器归零后，如果关机时间比归零前走过的还长，`timed` 发现不了，会慢到联网为止。关：去掉 `sysctl_register_oid` 那一行 |
 | 计数器的校准值 | `evidence/opd2404-clock-calibration.json`（不提交） | 旧值在 12-25 计数器归零后失效。2026-12-26 重新测：时间减计数器 = 1798124310 秒，五次相差不到 0.02 秒。只管 `timed` 启动前的几秒；计数器再归零后又会失效，不影响上一条 |
 

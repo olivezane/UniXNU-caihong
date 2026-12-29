@@ -1,0 +1,170 @@
+Two calls of the macOS 27.3.1 kernel (26C91) that this source does not have.
+
+fcntl: F_DUPFD_CLOFORK (115), and FD_CLOFORK (2) in F_GETFD and F_SETFD. Read in
+sys_fcntl_nocancel of com.apple.kernel, 0xfffffe000c0de3cc. There F_SETFD clears
+the flag unless GUARD_CLOSE is set, and fork skips kqueues by a flag of their file
+operations (0xfffffe000c0da8c8). Here fdt_fork() skips them by FP_CLOFORK alone
+and expects no guard on what it hands on, so the flag stays on every guarded
+descriptor and on the types that the kernel marks itself.
+
+persona: operation 10, the persona of the process that an audit token names. Read
+at 0xfffffe000c16538c: root, the process itself or the entitlement
+com.apple.private.persona-proc-info, else EPERM; ESRCH without such a process.
+
+Found by comparing with the kernel patches of xin1104/oneplus-pad-pro-macos
+(e8192188), which ask for another entitlement in operation 10.
+
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -2876,6 +2876,25 @@
+ 	return sys_fcntl_outdrop(p, fd, fp, vp, error);
+ }
+ 
++/*
++ * Whether F_SETFD may take the close-on-fork flag away. The kernel sets it
++ * itself on these types, and in this source it is all that keeps fdt_fork()
++ * from handing them to the child.
++ */
++static bool
++fp_clofork_optional(struct fileproc *fp)
++{
++	switch (FILEGLOB_DTYPE(fp->fp_glob)) {
++	case DTYPE_KQUEUE:
++	case DTYPE_NETPOLICY:
++	case DTYPE_CHANNEL:
++	case DTYPE_NEXUS:
++		return false;
++	default:
++		return true;
++	}
++}
++
+ int
+ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
+ {
+@@ -2936,6 +2955,7 @@
+ 	switch (cmd) {
+ 	case F_DUPFD:
+ 	case F_DUPFD_CLOEXEC:
++	case F_DUPFD_CLOFORK:
+ 		if (fp_isguarded(fp, GUARD_DUP)) {
+ 			error = fp_guard_exception(p, fd, fp, kGUARD_EXC_DUP);
+ 			goto out;
+@@ -2951,16 +2971,23 @@
+ 		}
+ 		p_cred = current_cached_proc_cred(p);
+ 		error = finishdup(p, p_cred, fd, i,
+-		    cmd == F_DUPFD_CLOEXEC ? FP_CLOEXEC : 0, retval);
++		    cmd == F_DUPFD_CLOEXEC ? FP_CLOEXEC :
++		    cmd == F_DUPFD_CLOFORK ? FP_CLOFORK : 0, retval);
+ 		goto out;
+ 
+ 	case F_GETFD:
+-		*retval = (fp->fp_flags & FP_CLOEXEC) ? FD_CLOEXEC : 0;
++		*retval = ((fp->fp_flags & FP_CLOEXEC) ? FD_CLOEXEC : 0) |
++		    ((fp->fp_flags & FP_CLOFORK) ? FD_CLOFORK : 0);
+ 		error = 0;
+ 		goto out;
+ 
+ 	case F_SETFD:
+ 		AUDIT_ARG(value32, (uint32_t)uap->arg);
++		if (uap->arg & FD_CLOFORK) {
++			fp->fp_flags |= FP_CLOFORK;
++		} else if (!fp->fp_guard_attrs && fp_clofork_optional(fp)) {
++			fp->fp_flags &= ~FP_CLOFORK;
++		}
+ 		if (uap->arg & FD_CLOEXEC) {
+ 			fp->fp_flags |= FP_CLOEXEC;
+ 			error = 0;
+diff --git a/bsd/sys/fcntl.h b/bsd/sys/fcntl.h
+--- a/bsd/sys/fcntl.h
++++ b/bsd/sys/fcntl.h
+@@ -400,10 +400,12 @@
+ 
+ #if __DARWIN_C_LEVEL >= 200809L
+ #define F_DUPFD_CLOEXEC         67      /* mark the dup with FD_CLOEXEC */
++#define F_DUPFD_CLOFORK         115     /* mark the dup with FD_CLOFORK */
+ #endif
+ 
+ /* file descriptor flags (F_GETFD, F_SETFD) */
+ #define FD_CLOEXEC      1               /* close-on-exec flag */
++#define FD_CLOFORK      2               /* close-on-fork flag */
+ #if PRIVATE
+ /* See fcntl_private.h for additional flags */
+ #endif
+diff --git a/bsd/kern/sys_persona.c b/bsd/kern/sys_persona.c
+--- a/bsd/kern/sys_persona.c
++++ b/bsd/kern/sys_persona.c
+@@ -396,6 +396,47 @@
+ 	return error;
+ }
+ 
++/* PERSONA_OP_PIDINFO for the process that an audit token names. */
++static int
++kpersona_pidinfo_audit_token_syscall(user_addr_t idp, user_addr_t infop)
++{
++	int error;
++	audit_token_t token = {};
++	proc_t self = current_proc();
++	proc_t target;
++	struct persona *persona;
++	struct kpersona_info kinfo;
++
++	error = copyin(idp, &token, sizeof(token));
++	if (error) {
++		return error;
++	}
++
++	/* val[5] is the pid and val[7] its version. */
++	if (!kauth_cred_issuser(kauth_cred_get()) &&
++	    ((pid_t)token.val[5] != proc_getpid(self) ||
++	    (int)token.val[7] != proc_pidversion(self)) &&
++	    !IOCurrentTaskHasEntitlement(PERSONA_PROC_INFO_ENTITLEMENT)) {
++		return EPERM;
++	}
++
++	target = proc_find_audit_token(token);
++	if (target == PROC_NULL) {
++		return ESRCH;
++	}
++	persona = proc_persona_get(target);
++	proc_rele(target);
++	if (!persona) {
++		return ESRCH;
++	}
++
++	kpersona_populate(&kinfo, persona);
++
++	persona_put(persona);
++
++	return kpersona_copyout(&kinfo, infop);
++}
++
+ static int
+ kpersona_find_syscall(user_addr_t infop, user_addr_t idp, user_addr_t idlenp)
+ {
+@@ -496,6 +537,9 @@
+ 	case PERSONA_OP_PIDINFO:
+ 		error = kpersona_pidinfo_syscall(idp, infop);
+ 		break;
++	case PERSONA_OP_PIDINFO_AUDIT_TOKEN:
++		error = kpersona_pidinfo_audit_token_syscall(idp, infop);
++		break;
+ 	case PERSONA_OP_FIND:
+ 	case PERSONA_OP_FIND_BY_TYPE:
+ 		error = kpersona_find_syscall(infop, idp, pargs->idlen);
+diff --git a/bsd/sys/persona.h b/bsd/sys/persona.h
+--- a/bsd/sys/persona.h
++++ b/bsd/sys/persona.h
+@@ -87,8 +87,10 @@
+ #define PERSONA_OP_FIND     7
+ #define PERSONA_OP_GETPATH  8
+ #define PERSONA_OP_FIND_BY_TYPE  9
++#define PERSONA_OP_PIDINFO_AUDIT_TOKEN 10
+ 
+ #define PERSONA_MGMT_ENTITLEMENT "com.apple.private.persona-mgmt"
++#define PERSONA_PROC_INFO_ENTITLEMENT "com.apple.private.persona-proc-info"
+ 
+ #ifndef KERNEL
+ /*

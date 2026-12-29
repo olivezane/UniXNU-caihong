@@ -697,7 +697,8 @@ void receive(void *ctx, QcomGlinkChannel *, const uint8_t *data, uint32_t bytes)
 void audioState(void *ctx, QcomGlinkChannel *, int up) {
     auto *s = static_cast<Session *>(ctx);
     const uint32_t lastToken = s->spf.token;
-    gpr_spf_init(&s->spf, 0x2001, 3);
+    // Ask again until audioDeadline. The stock driver asks for 10 s and does not count (spf_core_is_apm_ready, spf_core_dlkm.ko).
+    gpr_spf_init(&s->spf, 0x2001, 30);
     s->spf.token = lastToken;
     s->nextAudioAction = 0;
     if (up) clock_interval_to_deadline(15000, kMillisecondScale, &s->audioDeadline);

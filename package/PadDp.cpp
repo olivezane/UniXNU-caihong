@@ -22,12 +22,11 @@
 #include "PadDp.h"
 #include "PadDpuColor.h"
 #include "PadDpuPower.h"
+#include "PadDpuState.h"
 #include "PadQupSerialVote.h"
 
 extern "C" {
 void qcom_qmp_set_dp_mode(bool dpActive, bool fourLane, bool reverse) __attribute__((weak_import));
-uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *pages, unsigned count) __attribute__((weak_import));
-extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 void opd2404_ext_vblank_enable(bool on) __attribute__((weak_import));
 uint32_t opd2404_ext_vblank_count(void) __attribute__((weak_import));
 void opd2404_ext_display_stats(uint32_t out[12]) __attribute__((weak_import));
@@ -2223,7 +2222,7 @@ bool dpDpuStartTestBarsLocked() {
         dpBringUpLocked(false);
         if (!gDp.trained) return false;
     }
-    if (!&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state >> 31)) {
+    if (!padDpuMapReady()) {
         return false;
     }
     PadDpTiming mode = gDp.activeModeValid ? gDp.activeMode : PadDpTiming{};
@@ -2729,7 +2728,7 @@ void dpAudioShutdownLocked() {
 void dpWorker(void *, wait_result_t) {
     // Wait for internal DPU SMMU bring-up before attaching external display or touching DP MMIO
     for (unsigned w = 0; w < 60; ++w) {
-        if (&native_ufs_dpu_state && (native_ufs_dpu_state >> 31)) break;
+        if (padDpuMapReady()) break;
         IOSleep(500);
     }
     // Settle so USB DWC3 QMP PHY COM clocks and WindowServer are fully up

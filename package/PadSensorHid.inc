@@ -80,13 +80,15 @@ public:
             (kind == kPadSensorBattVolt || kind == kPadSensorBattCurr)) {
             int32_t uv = 0, ua = 0;
             if (opd2404_battery_power_sample) opd2404_battery_power_sample(&uv, &ua);
+            if (uv <= 1000000 || uv >= 20000000) return nullptr;    // no reading yet: say nothing instead of a made-up value
             if (kind == kPadSensorBattVolt) {
-                const int64_t mv = (uv > 1000000 && uv < 20000000) ? (uv / 1000) : 3850;
+                const int64_t mv = uv / 1000;
                 const int64_t fixedV = (mv * 65536LL) / 1000LL;
                 return IOHIDEvent::powerEvent(ts, fixedV, 2u /* Voltage */, 0u, 0u);
             } else {
                 const int64_t absUa = ua < 0 ? -static_cast<int64_t>(ua) : static_cast<int64_t>(ua);
-                const int64_t ma = (absUa > 0 && absUa < 20000000) ? (absUa / 1000) : 500;
+                if (absUa >= 20000000) return nullptr;
+                const int64_t ma = absUa / 1000;
                 const int64_t fixedA = (ma * 65536LL) / 1000LL;
                 return IOHIDEvent::powerEvent(ts, fixedA, 1u /* Current */, 0u, 0u);
             }

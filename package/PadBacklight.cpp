@@ -121,6 +121,11 @@ bool icConfigured = false;
 uint32_t lastLogicalLevel = 0;
 bool lastLogicalValid = false;
 
+// The lowest level of the stock firmware for this panel (live.dts, "Dual dsi csot nt36532 video mode panel with DSC":
+// qcom,mdss-dsi-bl-min-level). A request below it, as from the slider at 0, shows this level: with no light at all the slider could not
+// be found again. The light goes off only with the display (opd2404_backlight_power). 0 here gives the old behaviour.
+constexpr uint32_t kMinLevel = 2u;
+
 uint32_t mapLogicalToHw(uint32_t level) {
     if (level > 2047u) level = 2047u;
     return kKtz8866BacklightMap[level];
@@ -305,31 +310,33 @@ int executeOp(Handoff &state, OpKind op, uint32_t requestedLevel, int32_t *outLe
                     }
                 } else if (op == kOpSetLevel) {
                     const uint32_t clamped = requestedLevel > 2047u ? 2047u : requestedLevel;
-                    const uint32_t hwReg = mapLogicalToHw(clamped);
+                    const uint32_t shown = clamped < kMinLevel ? kMinLevel : clamped;
+                    const uint32_t hwReg = mapLogicalToHw(shown);
                     const uint8_t enReg = awakeKnown ? awake.value[2][0] : 0x4fu;
                     Levels desired{};
                     fillLevel(desired, hwReg, enReg);
+                    // Not for 0: macOS sends it before it turns the display off, and the next wake would be that dark.
                     if (clamped > 0) {
                         awake = desired;
                         awakeKnown = true;
                     }
-                    lastLogicalLevel = clamped;
+                    lastLogicalLevel = shown;
                     lastLogicalValid = true;
                     if (!panelOff) {
-                        const bool needWake = (clamped > 0) && restoreNeeded;
-                        const bool writeEnable = needWake || (clamped == 0);
-                        if (clamped > 0) (void)ensureKtz8866Config(buses, needWake);
+                        const bool needWake = (shown > 0) && restoreNeeded;
+                        const bool writeEnable = needWake || (shown == 0);
+                        if (shown > 0) (void)ensureKtz8866Config(buses, needWake);
                         if (program(buses, desired, needWake, writeEnable, state)) {
-                            if (clamped > 0) restoreNeeded = false;
+                            if (shown > 0) restoreNeeded = false;
                             else { restoreNeeded = true; icConfigured = false; }
-                            state.currentLevel = clamped;
+                            state.currentLevel = shown;
                             ++levelSets;
-                            if (outLevel) *outLevel = static_cast<int32_t>(clamped);
+                            if (outLevel) *outLevel = static_cast<int32_t>(shown);
                         } else {
                             result = -121;
                         }
                     } else if (outLevel) {
-                        *outLevel = static_cast<int32_t>(clamped);
+                        *outLevel = static_cast<int32_t>(shown);
                     }
                 } else if (op == kOpPowerOff) {
                     restoreNeeded = true;

@@ -50,7 +50,7 @@ struct BrightnessKnot {
 };
 
 static constexpr BrightnessKnot kBrightnessCurve[] = {
-    { 0x0000000u,    0u,      0u }, // slider 0.00 -> backlight OFF
+    { 0x0000000u,    0u,      0u }, // slider 0.00 -> PadBacklight.cpp shows its lowest level (2)
     { 0x0020000u,    2u,   2330u }, // slider 0.05..0.0625 -> Android min (2.33 nits, ktz=135)
     { 0x002e0ebu,  182u,  23760u }, // slider 0.10 -> Android 10% (23.76 nits, ktz=850)
     { 0x004ad89u,  271u,  32210u }, // slider 0.15 -> Android 15% (32.21 nits, ktz=949)
@@ -79,7 +79,7 @@ uint32_t levelForNits(int32_t fixed) {
     if (fixed <= 0) return 0u;
     const uint32_t raw = static_cast<uint32_t>(fixed);
     if (raw <= kBrightnessCurve[1].macNits16) {
-        // Gentle sub-minimum dim while keeping backlight on (>0 -> at least 1).
+        // Below the lowest level: 1 at least, PadBacklight.cpp shows 2.
         const uint64_t v = (static_cast<uint64_t>(raw) * kBrightnessCurve[1].blLevel +
                             kBrightnessCurve[1].macNits16 / 2u) / kBrightnessCurve[1].macNits16;
         return v < 1u ? 1u : static_cast<uint32_t>(v);

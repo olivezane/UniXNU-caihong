@@ -42,3 +42,5 @@ opd2404-video-plugin-view.patch
 opd2404-os-name-view.patch
 opd2404-no-cpu-frequency.patch
 opd2404-kqueue-owner-probe.patch
+opd2404-darwin26-fcntl-persona.patch
+opd2404-volfs-union.patch

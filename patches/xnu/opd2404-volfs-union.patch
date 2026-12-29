@@ -1,0 +1,46 @@
+Find /.vol/<volume>/<file> also in the volume below the SystemOS union.
+
+statfs and stat give the files of the root volume the number of the union
+(native_union_identity), and vnode_getfromid() already looks in both layers.
+vfs_getrealpath_with_vp(), which resolves the path form, only asked the upper one.
+
+From opd2404-volfs-union.patch of xin1104/oneplus-pad-pro-macos (e8192188), without
+its checks of the build configuration.
+
+diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -2702,6 +2702,9 @@
+ 		ino = strtouq(str, &str, 10);
+ 	}
+ 
++#if CONFIG_UNION_MOUNTS
++unionget:
++#endif /* CONFIG_UNION_MOUNTS */
+ 	/* Get the target vnode. */
+ 	if (ino == 2) {
+ 		struct vfs_attr vfsattr;
+@@ -2725,6 +2728,23 @@
+ 	} else {
+ 		error = VFS_VGET(mp, ino, &vp, ctx);
+ 	}
++#if CONFIG_UNION_MOUNTS
++	/*
++	 * As in vnode_getfromid(): files of the volume below a union are
++	 * reported with the fsid of the union. The upper mount stays busy until
++	 * the lower one is.
++	 */
++	if (error == ENOENT && (mp->mnt_flag & MNT_UNION) &&
++	    mp->mnt_vnodecovered != NULLVP) {
++		mount_t lower = vnode_mount(mp->mnt_vnodecovered);
++
++		if (lower != NULL && lower != mp && vfs_busy(lower, LK_NOWAIT) == 0) {
++			vfs_unbusy(mp);
++			mp = lower;
++			goto unionget;
++		}
++	}
++#endif /* CONFIG_UNION_MOUNTS */
+ 	vfs_unbusy(mp);
+ 	if (error) {
+ 		goto out;

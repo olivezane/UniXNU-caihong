@@ -1659,7 +1659,7 @@ static void padCopyBootMessages(PadBootTraceSample *sample, uint64_t elapsedMs)
             __atomic_load_n(&padA750ClientVmReady, __ATOMIC_ACQUIRE) ? padA750ClientVmReport : nullptr,
 #endif
 #if defined(XNU_PAD_A750_GRAPHICS)
-            __atomic_load_n(&padA750GraphicsReady, __ATOMIC_ACQUIRE) ? padA750GraphicsReport : nullptr,
+            __atomic_load_n(&padA750GraphicsTried, __ATOMIC_ACQUIRE) ? padA750GraphicsReport : nullptr,
 #endif
 #endif
         };

@@ -12,6 +12,8 @@
 #include "PadDpuDsc.h"
 #include "PadDpuBringup.h"
 #include "PadDpuPower.h"
+#include "PadDpuState.h"
+#include "PadGunyahWatchdog.h"
 static struct { uint32_t qualified, computedMatch, synthesized, restored, sent, errors; } padDscDiag;
 extern "C" void native_ufs_dpu_smmu_info(uint32_t [6]) __attribute__((weak_import));
 extern "C" bool native_ufs_dpu_smmu_rearm(void) __attribute__((weak_import));
@@ -278,13 +280,6 @@ static struct {
 
 extern "C" volatile uint64_t opd2404_dpu_stuck_since_cnt = 0;
 extern "C" volatile uint32_t opd2404_dpu_unrecovered_fail = 0;
-
-static inline uint64_t padDpuRawCntpct(void)
-{
-    uint64_t v = 0;
-    __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(v));
-    return v ? v : 1ULL;
-}
 
 extern "C" uint64_t opd2404_display_last_input_abs(void)
 {

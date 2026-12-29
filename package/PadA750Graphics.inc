@@ -149,7 +149,8 @@ static bool padSerializeGpuMemory(void *, void *, OSSerialize *serializer)
 
 static constexpr unsigned kPadA750GpuSpi = 332;
 static bool padA750GraphicsLive;
-static unsigned padA750GraphicsReady;
+static unsigned padA750GraphicsReady;    // the GPU is in use
+static unsigned padA750GraphicsTried;    // padA750GraphicsReport is written
 static volatile uint32_t padA750ResetInProgress;
 static volatile uint32_t padA750DcvsInGx;
 static void padWriteGpuHangTrace(uint32_t completed);
@@ -545,6 +546,8 @@ static IOReturn padPublishA750Graphics(unsigned &stage, uint32_t &irq)
     padA750GraphicsLive = true;
     if (padWriteA750Cp(&io, PAD_CP_RBBM_INT_CLEAR_CMD, PAD_CP_A750_GPU_IRQ_MASK) ||
         padWriteA750Cp(&io, PAD_CP_RBBM_INT_0_MASK, PAD_CP_A750_GPU_IRQ_MASK) || io.barrier(io.cookie)) {
+        (void)armcpu_spi_mask(kPadA750GpuSpi, true);
+        padA750GraphicsLive = false;
         accelerator->detach(attachParent);
         if (gpuNodeUp) attachParent->detach(platform);
         return kIOReturnIOError;
@@ -565,6 +568,8 @@ static void padStartA750Graphics()
     snprintf(padA750GraphicsReport, sizeof(padA750GraphicsReport),
         "OPD2404 A750 graphics: result=%08x stage=%u irq=%08x gx_held=%u\n",
         static_cast<unsigned>(status), stage, irq, padA750GraphicsLive);
-    __atomic_store_n(&padA750GraphicsReady, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&padA750GraphicsTried, 1, __ATOMIC_RELEASE);
+    // Without a GPU the watchdog must not wait for one: it would restart the tablet again and again ("gpu-hfi-dead").
+    if (status == kIOReturnSuccess) __atomic_store_n(&padA750GraphicsReady, 1, __ATOMIC_RELEASE);
 }
 #endif

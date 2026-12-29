@@ -1973,7 +1973,7 @@ bool padInitialize() {
     padPackWorker = thread_call_allocate_with_priority(padFrameWorker, &padJob, THREAD_CALL_PRIORITY_USER);
     unsigned mode = 0;
     if (PE_get_default("opd2404-dpu-scanout", &mode, sizeof(mode)) && mode == 2 &&
-        &native_ufs_dpu_map && &native_ufs_dpu_state && (native_ufs_dpu_state >> 31)) {
+        padDpuMapReady()) {
         directPages = static_cast<uint64_t *>(IOMallocData(16384 * sizeof(uint64_t)));
         padUseSlots = directPages != nullptr;
     }
@@ -3579,6 +3579,8 @@ void padLatch() {
     if (padBlanked || !padDisplayBusLive()) {
         const auto *req = padPending;
         padPending = nullptr;
+        // No frame is waiting any more: a mark that stays would restart the tablet after 24 s of a still picture.
+        __atomic_store_n(&opd2404_dpu_stuck_since_cnt, 0ULL, __ATOMIC_RELEASE);
         padCanceled = false;
         padRecoveryStage = 0;
         padWatchLatch(true);
@@ -3615,7 +3617,7 @@ void padLatch() {
             padDpuCount(padDpuPerf.stuck);
             padUpdateLiveDiag(31u);
             if (!__atomic_load_n(&opd2404_dpu_stuck_since_cnt, __ATOMIC_RELAXED)) {
-                __atomic_store_n(&opd2404_dpu_stuck_since_cnt, padDpuRawCntpct(), __ATOMIC_RELEASE);
+                __atomic_store_n(&opd2404_dpu_stuck_since_cnt, PadGunyahWatchdog::counter(), __ATOMIC_RELEASE);
             }
             IOLog("OPD2404 DPU: latch stuck >250ms hz=%u fl=%#x/%#x fc=%u/%u\n",
                   padActivePanelHz, padRead(0x16018u), padLastFlushMask, frame[0], frame[1]);
@@ -3852,6 +3854,7 @@ void padStop() {
     padNextUbwcInfo[0] = padNextUbwcInfo[1] = {};
     padShadowFlushMask = 0u;
     padPending = nullptr;
+    __atomic_store_n(&opd2404_dpu_stuck_since_cnt, 0ULL, __ATOMIC_RELEASE);
     padActiveRequest = nullptr;
     padReady = padQualified = padTried = padTailShown = false;
     padHaveDirectCounter = false;
