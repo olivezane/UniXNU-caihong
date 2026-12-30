@@ -467,6 +467,8 @@ USB 供电和主机启动，和原厂逐项对照的结果（2026-12-30；原厂
 
 ## 可以参考的项目
 
+**这些项目只当线索（机主，2026-12-30）：** 看到我们没有的东西，先读原厂固件里怎么做，再决定要不要做，并照原厂的顺序、数值、上限和出错处理来写。只有 macOS 才有的东西，照苹果自己的文件。规则在 [CLAUDE.md](CLAUDE.md) 的“Stock firmware first”。
+
 - [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（主体 BSD-2-Clause-Patent，用前看文件头）：一加平板 2 Pro，也基于 UniXNU。Apple 账号和沙盒解码的思路来自它。它把定时查询改成中断，亮屏静置约 3.9 W。
 - [xin1104/oneplus-pad-pro-macos](https://github.com/xin1104/oneplus-pad-pro-macos)（主体 BSD-2-Clause-Patent，`patches/xnu/` 是 APSL，Iris 里有 GPL-2.0 文件，用前看文件头）：同一型号平板，也从 v519 出来，系统是 26C62。12-29 看过。
   - **只看 `e8192188`（v0.6.60，12-28）和更早的代码。** 下一次提交 `1b324608` 并入了 breezeczz 的 v559，我们的规则是不打开 v519 以后的内容。它的 `NOTICE` 说 v559 仍是旧许可证，没有核对。之后的只读了提交说明和文档。
@@ -477,7 +479,14 @@ USB 供电和主机启动，和原厂逐项对照的结果（2026-12-30；原厂
   - 12-29 又看了一遍 `e8192188` 的内核补丁和驱动。照做的见 [CHANGES.md](CHANGES.md)：`FD_CLOFORK`、按令牌查身份、联合挂载、外接显示器只报 sRGB、卡屏看门狗的时钟、显卡失败时不标记可用、电池传感器不编数字。
     - 对照 26C91 的内核后确认不用补：系统调用表（只差 NFS 服务端和 519 号）、Mach 陷阱（只差 108 号，只对带特殊标志的程序有用）、`csops`、`proc_info`。苹果多出 339 个 `sysctl`，本机日志里没有程序因为缺它们报错。它的四处内核改动也不需要：动态 vnode、根目录引用计数、随机对齐、预链接 corecrypto。
     - 它把亮度滑块到 0 时的背光留在 2 级，机主决定照做。没有照搬它的写法：它会把 2 级记成亮屏时要恢复的亮度，而 macOS 关屏前会先发 0，醒来可能很暗（读代码得到）。
-    - 没有细看的：屏幕键盘、`powerd`、Wi-Fi 服务、大小写灯。
+    - 12-30 看完了剩下四处，并逐一对照原厂固件（反汇编在 `out/logs/20261230-borrow/`）。前两处照原厂补了，在镜像 `out/candidates/20261230-heat-light/` 里，**没有上机**：
+      - **大小写灯（已补，`PadPogoLight.h`）。** 原厂 `oplus_bsp_pogo_keyboard.ko`：`pogo_keyboard_led_process`（0x3064）记下灯的状态再排队；`pogo_keyboard_event_handler`（0x4320）等 15 毫秒后发，接上键盘时也发一次（事件 1）；键盘每次报来的状态和记下的不同就再排一次（`pogo_keyboard_recv` 0x1aa4、0x1d48，“sync capslock”）。以前我们只直接发一次，还不知道键盘状态时就丢掉。**看错过一次：** 隔 50 毫秒发三次的 `pogo_keyboard_write_and_read` 不用在灯上；灯用的 `pogo_keyboard_write` 只在串口写不出去时试三次，它等的那一帧要和发出去的命令字相同、校验的低字节也相同，对不上只记日志，所以这一步没有照搬。
+        上机看：`sysctl hw.opd2404_input_status` 里的 `light=发出/因状态不符再发`。按一次大小写键，前一个数加 1，后一个数偶尔加 1 正常；一直往上涨就是键盘不听命令。
+      - **电池过热关机（已补，`PadBatteryHeat.h`）。** 找 `powerd` 的对应时发现，xin1104 也没有。`oplus_chg_v2.ko` 的 `oplus_comm_tbatt_power_off_kthread`（0x23cbc）每 5 秒看一次：高于 77.0 °C 连续 6 次，或高于 72.0 °C 连续 18 次，就调用 `kernel_power_off`；有一次不高于就重新数（`live.dts` 的 `oplus_spec,poweroff_emergency_batt_temp` = 0x302，`poweroff_high_batt_temp` = 0x2d0，`tbatt_power_off_cali_temp` = 0）。没法在平板上试，不要为它去加热电池。待机时不看，原厂的线程那时也停着。
+      - `powerd` 的其余部分：低电量它在 3% 时睡眠，我们的 `power-guard` 是关机，3300 mV 和原厂 `oplus_spec,vbat_uv_thr_mv`（0xce4）相同，不用换。低电量模式的 1800 MHz 和 GPU 3 级是它自己定的；原厂只找到温控配置里的 `powersave_mode_item` = 1（看名字是把温控等级提高一级，没有核对代码），没有找到单独的频率上限（查了 `vendor/etc/perf`、`powerhint.xml`、`odm/etc`、`my_product/etc`、`product/etc`、`system_ext/etc`），所以先不做。
+      - Wi-Fi 服务：它在开机时重启 `airportd`，等它接上驱动。我们已用苹果自己的事件 55 解决，不用做。原厂没有对应的东西。
+      - 屏幕键盘：它自己画了一个键盘，点输入框弹出，接上实体键盘就收起。只有 macOS 才有这个问题，原厂没有对应的东西；机主现在开着系统自带的辅助键盘。要不要做由机主定。
+      - 大小写键按得太短：它把按键拉长到 95 毫秒。苹果的 `IOHIDKeyboardFilter.mm` 有意忽略短于 75 毫秒的大小写键（`kCapsLockDelayMS`，读的是公开源码），Mac 上也这样；原厂驱动里没看到拉长按键，不做。
   - 充电、USB、深度待机：已看过 `e8192188` 里的。用了中继器先查归属（按原厂写）；它的充电上限和温度分级是自己定的，不是原厂的，没有用。更新的改动在 12-28 以后，它自己写着快充“实机功率待验证”。
 - [tiann/iDroid](https://github.com/tiann/iDroid)（GPL-3.0，代码不要抄进来）：不直接驱动硬件。`docs/gpu/` 里有 Adreno 750 算错的例子和 Safari 图块消失的原因。
 - [GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)（看的是 `55fb074`，v0.5.3，2026-12-26 又看了各个合并请求；大多是 BSD-2-Clause-Patent，内核补丁是 APSL，`qcom_iris/` 里有 25 个 GPL-2.0 文件，用前看文件头）：OPPO Pad Mini，SM8845 和 Adreno 829，寄存器、固件和内核地址都不能照搬。下面只是读代码对照的结果，效果是对方自己报告的。没有找到能解释本机突然重启的内容。拼接大视频帧、`UNIT ATTENTION` 重发、电池剩余时间、拒绝隔行 H.264 四处已经照它的思路做了，见 [CHANGES.md](CHANGES.md)。

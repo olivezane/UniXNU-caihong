@@ -11,6 +11,7 @@
 #include "QcomSmp2p.h"
 #include "ShengGpr.h"
 #include "PadBattery.h"
+#include "PadBatteryHeat.h"
 
 extern "C" {
 void qcom_dwc3_vbus(int) __attribute__((weak_import));
@@ -31,6 +32,7 @@ bool opd2404_sc8547_init(void) __attribute__((weak_import));
 bool opd2404_sc8547_set_pdqc_config(void) __attribute__((weak_import));
 unsigned opd2404_sc8547_report(char *, size_t) __attribute__((weak_import));
 extern volatile int32_t opd2404_thermal_now[5] __attribute__((weak_import));
+int reboot_kernel(int, char *); // bsd/kern/kern_shutdown.c
 }
 
 namespace {
@@ -103,6 +105,7 @@ struct Session {
     bool fastPollNeeded;
     uint32_t fastPollMs;
     PadChargerState chg;
+    PadBatteryHeat heat;
     // OPLUS Type-C OTG / DRP / 5V VBUS boost state
     bool otgInitPending;
     bool otgRearmPending;
@@ -180,6 +183,7 @@ volatile unsigned fastrpcActive;
 volatile unsigned audioActive;
 volatile int fastchgEnabled = 1;
 volatile int otgEnabled = 1;
+volatile int heatOffEnabled = 1;  // boot argument opd2404-heat-off=0 leaves a hot battery alone
 volatile int otgLimitEnabled = 1; // boot argument opd2404-otg-limit=0 leaves the limit of the ADSP
 unsigned started;
 int step;
@@ -231,6 +235,34 @@ void setVbusBoost(Session *s, bool on) {
     enqueueSetCmd(s, kUsbSet, kUsbPropOtgVbusEn, on ? 1u : 0u);
     s->vbusBoostApplied = on ? 1 : 0;
     ++s->vbusBoostCmdCount;
+}
+
+// The stock driver calls kernel_power_off, which does not wait for programs. RB_QUICK is the same here, and still writes the file systems.
+void heatOff(void *, wait_result_t) {
+    (void)reboot_kernel(0x08 | 0x400, nullptr); // RB_HALT | RB_QUICK
+    thread_terminate(current_thread());
+}
+
+// Returns true while the battery is hot: then it is read every 5 s, also without a charger.
+bool watchHeat(Session *s, const PadBatteryReading &r) {
+    // A reading that is missing or impossible neither counts nor starts the count again (the stock driver keeps the last value).
+    const int32_t t = r.value[Temperature];
+    if (!__atomic_load_n(&heatOffEnabled, __ATOMIC_ACQUIRE) || !(r.valid & (1u << Temperature)) || t < -4000 || t > 12000)
+        return s->heat.high != 0;
+    static bool going;
+    uint64_t pause;
+    nanoseconds_to_absolutetime(static_cast<uint64_t>(PadBatteryHeat::kPauseMs) * 1000000u, &pause);
+    const unsigned before = s->heat.high;
+    const bool off = s->heat.look(mach_absolute_time(), pause, t);
+    if (s->heat.high > before)
+        IOLog("battery: %d.%d C, too hot, look %u of %u (above 77 C: %u of %u)\n", t / 100, t / 10 % 10, s->heat.high,
+              PadBatteryHeat::kHighLooks, s->heat.emergency, PadBatteryHeat::kEmergencyLooks);
+    if (off && !going) {
+        thread_t thread = THREAD_NULL;
+        IOLog("battery: too hot, the tablet switches off\n");
+        if (kernel_thread_start(heatOff, nullptr, &thread) == KERN_SUCCESS) { going = true; thread_deallocate(thread); }
+    }
+    return s->heat.high != 0;
 }
 
 void evaluateFastCharge(Session *s, const PadBatteryReading &r) {
@@ -1099,9 +1131,10 @@ int run(Session *s) {
                 trace.chg = s->chg;
                 IOLockUnlock(traceLock);
                 bool published = opd2404_battery_update(&s->reading);
+                const bool hot = watchHeat(s, s->reading);
                 const uint32_t pollMs = s->fastPollNeeded
                     ? (s->fastPollMs ? s->fastPollMs : 1000u)
-                    : ((s->cmdHead != s->cmdTail) ? 1000u : ((online || needBoost) ? 5000u : 10000u));
+                    : ((s->cmdHead != s->cmdTail) ? 1000u : ((online || needBoost || hot) ? PadBatteryHeat::kPauseMs : 10000u));
                 IOLockLock(traceLock);
                 trace.reading = s->reading;
                 trace.legacyCycles = s->useLegacyCycles;
@@ -1327,6 +1360,9 @@ extern "C" void opd2404_charger_start() {
     if (PE_parse_boot_argn("opd2404-fastchg", &fastchgArg, sizeof(fastchgArg))) {
         __atomic_store_n(&fastchgEnabled, fastchgArg != 0 ? 1 : 0, __ATOMIC_RELEASE);
     }
+    unsigned heatArg = 1;
+    if (PE_parse_boot_argn("opd2404-heat-off", &heatArg, sizeof(heatArg)))
+        __atomic_store_n(&heatOffEnabled, heatArg != 0 ? 1 : 0, __ATOMIC_RELEASE);
     unsigned limitArg = 1;
     if (PE_parse_boot_argn("opd2404-otg-limit", &limitArg, sizeof(limitArg))) {
         __atomic_store_n(&otgLimitEnabled, limitArg != 0 ? 1 : 0, __ATOMIC_RELEASE);

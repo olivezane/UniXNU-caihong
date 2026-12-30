@@ -27,6 +27,9 @@ repeat this. Use only the files of the stock OTA package (path under Layout). Th
 | Boot firmware: UEFI, ABL, TZ, hypervisor, XBL, AOP and others | `STOCK/images/` |
 | Any other partition | `python3 scripts/extract_stock_ota.py PACKAGE` lists them, `--output DIR NAME` writes one and checks its SHA-256. `fsck.erofs --extract=DIR IMAGE` unpacks a file system |
 
+- **Other projects are only for ideas; the change itself is made from the stock firmware** (the owner, 2026-12-30). When another port has something that we lack, first read
+  what the stock firmware does there, then decide whether it is needed and write ours from that: its order, values, limits and error handling. Do not take over their code or
+  numbers and compare afterwards. Where the stock firmware has no counterpart, because the thing exists only in macOS, say so and go by Apple's own files of 26C91.
 - Order of sources: stock firmware of this tablet, then OnePlus/Qualcomm sources and Linux, then other ports, breezeczz's among them. Where they differ on a fact
   about the hardware, the stock firmware is right.
 - No guessed values, and no trying numbers out on the tablet, while the answer can be read. If it is not in the firmware, say so and name what you searched.
@@ -116,7 +119,7 @@ breezeczz's repository is one reference among others (the owner, 2026-12-29). Do
 
 - Read v519 with `git show 83d6ea5:FILE`. It is under BSD-2-Clause-Patent; keep his copyright and license notices in the code that came from it.
 - From `6543608` (2026-12-28) on his license forbids redistribution and excludes Claude. Do not open, compare or copy anything newer than v519. If the owner wants something from it, tell them this first.
-- What he does is a hint, not evidence: check it against the stock firmware and on this tablet.
+- What he does is a hint, not evidence: the change is made from the stock firmware (see Stock firmware first) and checked on this tablet. The same holds for every other port.
 
 ## Build
 

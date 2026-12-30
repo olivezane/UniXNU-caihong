@@ -2,10 +2,13 @@
 // OPD2404 Tinno one-wire cover, QUP1 SE7. The worker is the sole UART/HID owner.
 #include <sys/errno.h>
 #include "PadPogoPower.h"
+#include "PadPogoLight.h"
 extern "C" IOService *opd2404_pogo_attach(IOService *, void *, void *, const uint8_t *, unsigned);
 extern "C" void opd2404_pogo_close(IOService *);
 extern "C" IOReturn opd2404_pogo_send(IOService *, const uint8_t *, unsigned);
 extern "C" void opd2404_pogo_sync_status(IOService *, const uint8_t *, unsigned);
+extern "C" bool opd2404_pogo_light_queued(IOService *);
+extern "C" void opd2404_pogo_light_send(IOService *);
 extern "C" bool opd2404_pogo_keys(IOService *, const uint8_t *);
 extern "C" bool opd2404_pogo_consumer(IOService *, uint16_t);
 extern "C" int opd2404_backlight_step(int32_t) __attribute__((weak_import));
@@ -30,6 +33,7 @@ struct PadPogoStats {
     unsigned padGestures, mediaKeys, padTouchReports, padLifts;
     unsigned battValid, battLevel, battCharge, battRawState, battCurrentMa, battPackets, battQueries, battLastSub;
     unsigned irqReady, waits, timeouts, polls;
+    unsigned lightSent, lightAgain;
 };
 static PadPogoStats pogoStats;
 #define POGO_SET(field, value) __atomic_store_n(&pogoStats.field, unsigned(value), __ATOMIC_RELAXED)
@@ -338,6 +342,17 @@ extern "C" int opd2404_pogo_pad_inject(const uint8_t *buf, size_t len)
     return rc;
 }
 
+extern "C" void opd2404_pogo_light_wake(void)
+{
+    thread_wakeup((event_t)&pogoIrqs);
+}
+
+extern "C" void opd2404_pogo_light_count(bool again)
+{
+    if (again) POGO_COUNT(lightAgain);
+    else POGO_COUNT(lightSent);
+}
+
 static void pogoReceiverIrq(void *)
 {
     armcpu_spi_mask(pogoIntid, true);
@@ -398,6 +413,7 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
     uint8_t lastBattLevel = 0, lastBattCharge = 0, lastBattRaw = 0;
     int lastBattMa = -1;
     bool haveBattLevel = false;
+    uint64_t lightDue = 0; // when the queued light command may go out
     uint64_t lastTx = 0, lastBattTx = 0, lastClients = 0, timerHz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(timerHz));
     PadPogoPower supply(timerHz);
@@ -678,6 +694,14 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
                 pogoWakeCover(keyboard);
                 lastTx = now;
             }
+            // The light waits while the keyboard sleeps with the screen: its next heartbeat after that queues it again when needed.
+            if (coverLcdAsleep || !opd2404_pogo_light_queued(keyboard)) lightDue = 0;
+            else if (!lightDue) lightDue = now + timerHz * PadPogoLight::kDelayMs / 1000;
+            else if (now >= lightDue && now - lastTx >= timerHz / 40) {
+                opd2404_pogo_light_send(keyboard);
+                lastTx = now;
+                lightDue = 0;
+            }
             // Poll cover battery level (0x08) and charge current (0x09) periodically
             // once awake handshake finishes and no active touch burst is in progress.
             const uint64_t pollInterval = lastBattTx ? 30 * timerHz : 3 * timerHz;
@@ -691,6 +715,7 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
             coverLcdAsleep = false;
             needWakeAck = false;
             wakeDeadline = 0;
+            lightDue = 0;
         }
         if (keyboard && now-lastClients >= timerHz) {
             POGO_SET(clients, opd2404_hid_clients(keyboard));
@@ -747,6 +772,7 @@ static void pogoServe(IOService *provider, void *se, void *dir, void *wake, void
                 continue;
             }
             unsigned ms = irqWorking ? (pad.count ? 8 : 100) : 2;
+            if (lightDue && ms > 5) ms = 5;
             if (!irqWorking) POGO_COUNT(polls);
             timedOut = pogoWaitForData(serviced, ms);
             if (timedOut) POGO_COUNT(timeouts);

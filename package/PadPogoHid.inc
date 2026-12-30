@@ -3,7 +3,10 @@
 #include <IOKit/IOLocks.h>
 #include <sys/errno.h>
 #include "PadCoverProtocol.h"
+#include "PadPogoLight.h"
 extern "C" IOReturn opd2404_pogo_uart_write(void *, void *, const uint8_t *, unsigned);
+extern "C" void opd2404_pogo_light_wake(void);
+extern "C" void opd2404_pogo_light_count(bool again);
 extern "C" void opd2404_pogo_wireless_pad_update(IOService *, const uint8_t *, size_t);
 extern "C" int opd2404_backlight_step(int) __attribute__((weak_import));
 extern "C" void opd2404_display_input_activity(uint32_t sourceMask) __attribute__((weak_import));
@@ -261,6 +264,7 @@ class PadPogoKeyboard : public IOHIDDevice {
     IOLock *serialLock = nullptr;
     void *engine = nullptr, *direction = nullptr;
     int indicatorState = -1, touchpadDisabled = -1;
+    PadPogoLight light; // under serialLock
 public:
     bool attachTrackpad(IOService *provider) {
         if (trackpad || wirelessMap) return trackpad != nullptr;
@@ -308,7 +312,9 @@ public:
             IOLockLock(serialLock);
             const int previous = indicatorState;
             indicatorState = data[2];
+            const bool again = light.heard((data[2] & 1) != 0);
             IOLockUnlock(serialLock);
+            if (again) opd2404_pogo_light_count(true);
             if (previous < 0 || ((previous ^ data[2]) & 1))
                 setProperty("CaihongCapsLockIndicator", (data[2] & 1) != 0);
         }
@@ -382,18 +388,30 @@ public:
             report->readBytes(0, output, sizeof(output)) != sizeof(output) || output[0] != 1)
             return kIOReturnBadArgument;
         IOLockLock(serialLock);
-        IOReturn result = kIOReturnOffline;
-        if (engine && indicatorState >= 0) {
+        const bool connected = engine != nullptr;
+        if (connected) light.want(((output[1] >> 1) & 1) != 0);
+        IOLockUnlock(serialLock);
+        if (connected) opd2404_pogo_light_wake(); // the serial worker sends it
+        return connected ? kIOReturnSuccess : kIOReturnOffline;
+    }
+    bool lightQueued() {
+        IOLockLock(serialLock);
+        const bool queued = engine && indicatorState >= 0 && light.queued;
+        IOLockUnlock(serialLock);
+        return queued;
+    }
+    void sendLight() {
+        IOLockLock(serialLock);
+        if (engine && indicatorState >= 0 && light.queued) {
             // The stock command leaves byte five zero and preserves mute and mic.
-            const uint8_t cmd[] = {0x20, 6, 0x0d, 4, uint8_t((output[1] >> 1) & 1), 0,
+            const uint8_t cmd[] = {0x20, 6, 0x0d, 4, uint8_t(light.wanted ? 1 : 0), 0,
                 uint8_t((indicatorState >> 2) & 1),
                 uint8_t((indicatorState >> 3) & 1)};
-            result = opd2404_pogo_uart_write(engine, direction, cmd, sizeof(cmd));
-        } else if (engine) {
-            result = kIOReturnNotReady;
+            const bool ok = opd2404_pogo_uart_write(engine, direction, cmd, sizeof(cmd)) == kIOReturnSuccess;
+            light.sent(ok);
+            if (ok) opd2404_pogo_light_count(false);
         }
         IOLockUnlock(serialLock);
-        return result;
     }
     bool start(IOService *provider) override {
         loop = IOWorkLoop::workLoop();
@@ -445,6 +463,16 @@ extern "C" void opd2404_pogo_close(IOService *service)
 extern "C" IOReturn opd2404_pogo_send(IOService *service, const uint8_t *cmd, unsigned length)
 {
     return static_cast<PadPogoKeyboard *>(service)->sendSerial(cmd, length);
+}
+
+extern "C" bool opd2404_pogo_light_queued(IOService *service)
+{
+    return static_cast<PadPogoKeyboard *>(service)->lightQueued();
+}
+
+extern "C" void opd2404_pogo_light_send(IOService *service)
+{
+    static_cast<PadPogoKeyboard *>(service)->sendLight();
 }
 
 extern "C" void opd2404_pogo_sync_status(IOService *service, const uint8_t *data, unsigned length)
