@@ -13,6 +13,8 @@
 //   - QMP USB3 PHY:   0x088e8000 (165-pair OPD2404 init table; orientation via PMIC GLINK altmode)
 //   - RPMh rails:     ldoi1 (880 mV), ldoi3 (1200 mV), ldog3 (880 mV), ldob15 (1800 mV), ldob5 (3104 mV), xo.lvl (3), SN2
 #include "PadSpmiOwner.h"
+#include "PadUsbEventLines.h"
+#include "PadUsbStockHost.h"
 #include "OriginalUsbXdciABI.h"
 #include "OriginalUsbXhciABI.h"
 #include "PadUsbPhyTables.h"
@@ -26,6 +28,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
@@ -80,9 +83,12 @@ uint32_t gQmpTypecStatus = 0;
 uint32_t gSmmuIdr2 = 0, gSmmuTcr2 = 0, gSmmuSctlr = 0;
 uint64_t gSmmuTablePa = 0;
 volatile uint32_t gNubReg = 0, gNubEn = 0, gNubDis = 0;
+volatile uint32_t gLinePolls = 0, gLineEvents = 0, gLineDelay = 0; // the lines 1 and 2, see PadUsbEventLines.h
+uint32_t gLineIman[2] = {}, gLineErdp[2] = {};
 uint64_t gXhciDcbaap = 0, gXhciCrcr = 0, gXhciErstba = 0, gXhciErdp = 0;
 uint32_t gXhciIman = 0, gXhciErstsz = 0, gXhciPagesize = 0, gXhciDbOff = 0, gXhciRtsOff = 0, gXhciHcc1 = 0;
 uint32_t gDwc3Ver = 0;
+bool gStockHost = true; // PadUsbStockHost.h, boot argument opd2404-usb-stock
 
 void stage(int value) {
     __atomic_store_n(&native_usb_stats[0], static_cast<uint32_t>(value), __ATOMIC_RELEASE);
@@ -149,7 +155,7 @@ bool powerRails() {
             static const struct { const char *name; uint32_t mv; } rails[] = {
                 {"ldoi1", 880},
                 {"ldoi3", 1200},
-                {"ldog3", 912},
+                {"ldog3", 880}, // live.dts: qcom,vdd-voltage-level 0xd6d80
                 {"ldob15", 1800},
                 {"ldob5", 3104},
             };
@@ -541,6 +547,46 @@ class QcomDwc3Nub : public IOService {
     OSObject *target = nullptr;
     void *refcon = nullptr;
     bool enabled = false;
+    // Sources 1 and 2, only for the host (PadUsbEventLines.h). Off: boot argument opd2404-usb-poll=0.
+    PadUsbEventLines<IOInterruptAction, OSObject *> lines;
+    IOLock *linesLock = nullptr;
+    thread_call_t linesCall = nullptr;
+
+    static uint64_t nanoNow() {
+        uint64_t ns;
+        absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+        return ns;
+    }
+    static uint32_t erdpOf(int source) {
+        const volatile uint32_t *regs = gXhciRegs.va;
+        const uint32_t runtime = regs ? regs[0x18 / 4] & ~0x1fu : 0;
+        const uint32_t at = runtime + 0x20u * static_cast<uint32_t>(source + 1) + 0x18u;    // ERDP
+        return runtime && at < 0x8000u ? regs[at / 4] : ~0u;
+    }
+    void schedule(uint64_t ns) {
+        uint64_t deadline;
+        clock_interval_to_deadline(static_cast<uint32_t>(ns), kNanosecondScale, &deadline);
+        thread_call_enter_delayed(linesCall, deadline);
+    }
+    static void look(thread_call_param_t nub, thread_call_param_t) {
+        auto *self = static_cast<QcomDwc3Nub *>(nub);
+        IOLockLock(self->linesLock);
+        const uint64_t next = self->lines.poll(nanoNow(), erdpOf, [self](const auto &line, int source) {
+            line.action(line.target, line.refcon, self, source);
+        });
+        gLinePolls = self->lines.polls;
+        gLineEvents = self->lines.events;
+        gLineDelay = static_cast<uint32_t>(next / 1000);
+        if (next) self->schedule(next);
+        IOLockUnlock(self->linesLock);
+    }
+    IOReturn enableLine(int source, bool on) {
+        if (!linesLock || !lines.has(source)) return kIOReturnNoInterrupt;
+        IOLockLock(linesLock);
+        if (lines.enable(source, on, nanoNow())) schedule(kPadUsbPollShortest);
+        IOLockUnlock(linesLock);
+        return kIOReturnSuccess;
+    }
 
     static void primary(void *) {
         QcomDwc3Nub *self = gActiveNub;
@@ -557,12 +603,42 @@ public:
         __asm__ volatile("dmb ish" ::: "memory");
         if (nub) nub->unmask();
     }
+    // Before the controller's driver starts.
+    bool pollEventLines() {
+        uint32_t on = 1;
+        PE_parse_boot_argn("opd2404-usb-poll", &on, sizeof(on));
+        if (!on) return true;
+        linesLock = IOLockAlloc();
+        if (linesLock) linesCall = thread_call_allocate_with_options(look, this, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+        return linesCall != nullptr;
+    }
+    void free() override {
+        if (linesCall) {
+            IOLockLock(linesLock);
+            lines = {};                                 // so that the last look does not ask for another
+            IOLockUnlock(linesLock);
+            thread_call_cancel_wait(linesCall);
+            thread_call_free(linesCall);
+        }
+        if (linesLock) IOLockFree(linesLock);
+        IOService::free();
+    }
     IOReturn getInterruptType(int source, int *type) override {
+        if (type && linesLock && lines.has(source)) {
+            *type = kIOInterruptTypeEdge;               // Apple's event source then does not disable the line for every event
+            return kIOReturnSuccess;
+        }
         if (source != 0 || !type) return kIOReturnNoInterrupt;
         *type = kIOInterruptTypeLevel;
         return kIOReturnSuccess;
     }
     IOReturn registerInterrupt(int source, OSObject *owner, IOInterruptAction handler, void *context) override {
+        if (linesLock && lines.has(source)) {
+            IOLockLock(linesLock);
+            const bool added = lines.add(source, owner, handler, context);
+            IOLockUnlock(linesLock);
+            return added ? kIOReturnSuccess : kIOReturnNoResources;
+        }
         if (source != 0 || !handler) return kIOReturnNoInterrupt;
         if (action) return kIOReturnNoResources;
         target = owner;
@@ -582,6 +658,12 @@ public:
         return kIOReturnSuccess;
     }
     IOReturn unregisterInterrupt(int source) override {
+        if (linesLock && lines.has(source)) {
+            IOLockLock(linesLock);                      // waits for a handler that is running
+            lines.remove(source);
+            IOLockUnlock(linesLock);
+            return kIOReturnSuccess;
+        }
         if (source != 0) return kIOReturnNoInterrupt;
         enabled = false;
         unmask();
@@ -591,14 +673,14 @@ public:
         return kIOReturnSuccess;
     }
     IOReturn enableInterrupt(int source) override {
-        if (source != 0) return kIOReturnNoInterrupt;
+        if (source != 0) return enableLine(source, true);
         enabled = true;
         gNubEn = gNubEn + 1;
         unmask();
         return kIOReturnSuccess;
     }
     IOReturn disableInterrupt(int source) override {
-        if (source != 0) return kIOReturnNoInterrupt;
+        if (source != 0) return enableLine(source, false);
         enabled = false;
         gNubDis = gNubDis + 1;
         unmask();
@@ -655,8 +737,8 @@ public:
         uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x2628);
         const uint32_t gctl = read(0x110);
         fields[1] = gctl >> 19;
-        // snps,disable-clk-gating (bit 0 = DSBLCLKGTNG) + PRTCAPDIR = Device (2 << 12)
-        write(0x110, (gctl & ~(3u << 12)) | (2u << 12) | 1u);
+        // DSBLCLKGTNG (bit 0), see padUsbClockGating; PRTCAPDIR = Device (2 << 12)
+        write(0x110, (gctl & ~((3u << 12) | 1u)) | (2u << 12) | (gStockHost ? 0u : 1u));
         const uint32_t hw0 = read(0x140), hw6 = read(0x158), hw7 = read(0x15c);
         const uint32_t mdwidth = ((hw0 >> 8) & 0xffu) | (((hw6 >> 8) & 3u) << 8);
         const uint32_t ram2 = hw7 >> 16;
@@ -715,6 +797,9 @@ OSDefineMetaClassAndStructors(QcomDwc3Xhci, AppleUSBXHCI)
 namespace {
 bool bringUp() {
     stage(1);
+    uint32_t stock = 1;
+    PE_parse_boot_argn("opd2404-usb-stock", &stock, sizeof(stock));
+    gStockHost = stock != 0;
     if (!mapRegion(gGcc, kGcc, 0x1f0000) ||
         !mapRegion(gTcsrMap, kTcsr, 0x1000) ||
         !mapRegion(gPhy, kPhy, 0x1000) ||
@@ -849,7 +934,25 @@ static void leaveRole(int role) {
         gHostClassPmForced = 0;
         gHostDevIdCount = 0;
         QcomDwc3Nub::route(nullptr);
+        if (gStockHost) { padUsbHostSuspendPhy(gGlobals.va, false); barrier(); }
     }
+}
+
+// GTXFIFOSIZ0-15, for the status only. The controller has other sizes as a host than as a device: on 2026-12-30 all 16 were different
+// after the switch, with no computer connected before it. Never write the sizes of one role in the other; dwc3_host_init and
+// dwc3_otg_start_host of the stock firmware do not write them.
+static constexpr unsigned kTxFifos = 16;
+static uint32_t gTxFifo[2][kTxFifos]; // device, host
+
+static bool readTxFifos(int role) {
+    for (unsigned i = 0; i < kTxFifos; ++i) gTxFifo[role == kRoleHost][i] = gGlobals.va[0x300 / 4 + i];
+    return true;
+}
+
+// The controller starts as a device; setCoreRole does nothing for that first role.
+static bool firstSettings() {
+    if (gStockHost) { padUsbForceGen1(gGlobals.va); barrier(); }
+    return readTxFifos(kRoleDevice);
 }
 
 static void setCoreRole(int role) {
@@ -859,9 +962,10 @@ static void setCoreRole(int role) {
     gDwc3Ver = gGlobals.va[0x1a0 / 4];
     QcomDwc3Nub::route(nullptr);
     // Mainline Linux __dwc3_set_mode(): only assert GCTL.CORESOFTRESET on DWC3 or DWC31 < 1.90a.
-    // On DWC31 >= 1.90a (SM8650), switch PRTCAPDIR directly without CORESOFTRESET.
+    // On DWC31 >= 1.90a (SM8650), switch PRTCAPDIR directly without CORESOFTRESET. 1.90a is 0x3139302a, the version of this tablet
+    // (__dwc3_set_mode of the stock kernel, +0xf0); the older limit here was wrong and reset the core at every change of role.
     const bool isDwc3 = (id & 0xffff0000u) == 0x55330000u;
-    const bool isDwc31Prior190a = ((id & 0xffff0000u) == 0x33310000u) && (gDwc3Ver < 0x31393061u);
+    const bool isDwc31Prior190a = ((id & 0xffff0000u) == 0x33310000u) && (gDwc3Ver < (gStockHost ? 0x3139302au : 0x31393061u));
     if (isDwc3 || isDwc31Prior190a) {
         *gctl = *gctl | (1u << 11);
         barrier();
@@ -869,12 +973,18 @@ static void setCoreRole(int role) {
         *gctl = *gctl & ~(1u << 11);
         barrier();
     }
-    // OPD2404 DTS: snps,disable-clk-gating (GCTL bit 0 = DSBLCLKGTNG)
     *gctl = (*gctl & ~(3u << 12)) | ((role == kRoleHost ? 1u : 2u) << 12) | 1u;
     barrier();
     gGlobals.va[0x200 / 4] = gGlobals.va[0x200 / 4] & ~((1u << 6) | (1u << 8));
     gGlobals.va[0x2c0 / 4] = gGlobals.va[0x2c0 / 4] & ~(1u << 17);
     barrier();
+    if (gStockHost) {
+        padUsbClockGating(gGlobals.va);
+        padUsbForceGen1(gGlobals.va);
+        if (role == kRoleHost) padUsbHostStarting(gGlobals.va, (id & 0xffff0000u) == 0x33310000u && gDwc3Ver > 0x31373029u);
+        barrier();
+    }
+    (void)readTxFifos(role);
     gCoreRole = role;
     gDeviceStackAllowed = (role == kRoleDevice);
     repeater(false, role == kRoleHost);
@@ -998,7 +1108,7 @@ static void enterHost() {
     OSArray *ranges = range ? OSArray::withObjects(&rangeObj, 1) : nullptr;
     OSData *zero = OSData::withBytes("\0\0\0\0", 4);
     bool done = false;
-    if (nub && nub->init() && ranges && zero) {
+    if (nub && nub->init() && nub->pollEventLines() && ranges && zero) {
         nub->setDeviceMemory(ranges);
         nub->setName("usb-host0");
         nub->setProperty("bus-number", zero);
@@ -1036,6 +1146,7 @@ static void enterHost() {
     OSSafeReleaseNULL(zero);
     if (done) {
         gHostNub = nub;
+        if (gStockHost) { padUsbHostSuspendPhy(gGlobals.va, true); barrier(); }
     } else if (nub) {
         QcomDwc3Nub::route(nullptr);
         nub->terminate(kIOServiceSynchronous);
@@ -1087,8 +1198,12 @@ static void hostStats() {
     gXhciDcbaap   = static_cast<uint64_t>(op[0x30 / 4]) | (static_cast<uint64_t>(op[0x34 / 4]) << 32);
     gXhciDbOff    = gXhciRegs.va[0x14 / 4] & ~3u;
     gXhciRtsOff   = gXhciRegs.va[0x18 / 4] & ~0x1fu;
-    if (gXhciRtsOff && gXhciRtsOff + 0x40u <= 0x8000u) {
+    if (gXhciRtsOff && gXhciRtsOff + 0x80u <= 0x8000u) {
         const volatile uint32_t *ir0 = gXhciRegs.va + (gXhciRtsOff + 0x20u) / 4;
+        for (unsigned i = 0; i < 2; ++i) {
+            gLineIman[i] = ir0[8 * (i + 1)];
+            gLineErdp[i] = ir0[8 * (i + 1) + 6];
+        }
         gXhciIman   = ir0[0];
         gXhciErstsz = ir0[2];
         gXhciErstba = static_cast<uint64_t>(ir0[4]) | (static_cast<uint64_t>(ir0[5]) << 32);
@@ -1293,7 +1408,7 @@ extern "C" void qcom_dwc3_publish(void) {
         PE_parse_boot_argn("usb-host", &forced, sizeof(forced));
         gRoleLock = IOLockAlloc();
         if (!gRoleLock ||
-            !mapRegion(gGlobals, kAppleWindow, 0x1000) ||
+            !mapRegion(gGlobals, kAppleWindow, kPadDwcWindow) || !firstSettings() ||
             !mapRegion(gXhciRegs, kCore, 0x8000) ||
             kernel_thread_start(roleThread, nullptr, &thread) != KERN_SUCCESS) {
             stage(-17);
@@ -1333,6 +1448,7 @@ extern "C" unsigned opd2404_usb_report(char *out, size_t room) {
         cbfar = static_cast<uint64_t>(cb[kCbFar / 4]) | (static_cast<uint64_t>(cb[kCbFar / 4 + 1]) << 32);
         fsynr0 = cb[kCbFsynr0 / 4];
     }
+    auto core = [](uint32_t reg) { return gGlobals.va ? gGlobals.va[reg / 4] : 0u; };
     uint32_t dsts = 0, gctl = 0, ltssm = 0;
     if (gGlobals.va) {
         gctl = gGlobals.va[0x110 / 4];
@@ -1360,7 +1476,9 @@ extern "C" unsigned opd2404_usb_report(char *out, size_t room) {
         "  role: applied=%d wanted=%d core=%d override=%d chg=%u vbus=%d otg=%d irqs=%u(reg=%u,en=%u,dis=%u) kext=0x%x/0x%x\n"
         "  ucsi: st=%u ver=0x%x conn=%d usb=%d partner=%d status=0x%x cci=0x%x chg=%u err=%u\n"
         "  xdci: start=%u pwr_on=%u pwr_off=%u forced=%u rc=0x%x ps=%u desc=%u/%u rst=0x%x dsts=0x%x gctl=0x%x ltssm=0x%x\n"
-        "  xhci: st=0x%x forced_pwr=%u ports=%u hubs=%u devs=%u(%s) cls_pm=%u cmd=0x%x sts=0x%x pg=0x%x rts=0x%x db=0x%x p1=0x%x p2=0x%x hcs1=0x%x iman=0x%x crcr=0x%llx erdp=0x%llx\n",
+        "  xhci: st=0x%x forced_pwr=%u ports=%u hubs=%u devs=%u(%s) cls_pm=%u cmd=0x%x sts=0x%x pg=0x%x rts=0x%x db=0x%x p1=0x%x p2=0x%x hcs1=0x%x iman=0x%x crcr=0x%llx erdp=0x%llx\n"
+        "  lines: polls=%u events=%u next_us=%u ir1=0x%x/0x%x ir2=0x%x/0x%x fifo=dev:%x,%x,%x,%x host:%x,%x,%x,%x\n"
+        "  stock: on=%u gctl=%x guctl1=%x guctl=%x usb2=%x usb3=%x guctl3=%x lluctl=%x\n",
         static_cast<int>(native_usb_stats[0]), native_usb_stats[1], gDwc3Ver, gSuperSpeed ? 1u : 0u,
         native_usb_stats[9], native_usb_stats[5], native_usb_stats[6],
         native_usb_stats[7], gSmmuIdr2, gSmmuTcr2,
@@ -1386,6 +1504,11 @@ extern "C" unsigned opd2404_usb_report(char *out, size_t room) {
         native_usb_stats[47], native_usb_stats[48],
         gXhciPagesize, gXhciRtsOff, gXhciDbOff,
         native_usb_stats[49], native_usb_stats[50], native_usb_stats[51],
-        gXhciIman, (unsigned long long)gXhciCrcr, (unsigned long long)gXhciErdp);
+        gXhciIman, (unsigned long long)gXhciCrcr, (unsigned long long)gXhciErdp,
+        gLinePolls, gLineEvents, gLineDelay, gLineIman[0], gLineErdp[0], gLineIman[1], gLineErdp[1],
+        gTxFifo[0][0], gTxFifo[0][1], gTxFifo[0][2], gTxFifo[0][3],
+        gTxFifo[1][0], gTxFifo[1][1], gTxFifo[1][2], gTxFifo[1][3],
+        gStockHost ? 1u : 0u, core(kPadDwcGctl), core(kPadDwcGuctl1), core(kPadDwcGuctl), core(kPadDwcGusb2PhyCfg),
+        core(kPadDwcGusb3PipeCtl), core(kPadDwcGuctl3), core(kPadDwcLluctl));
     return (n > 0 && static_cast<size_t>(n) < room) ? static_cast<unsigned>(n) : 0u;
 }

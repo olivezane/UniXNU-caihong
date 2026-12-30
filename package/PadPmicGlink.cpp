@@ -45,6 +45,9 @@ constexpr uint32_t kUsbPropTypecCcOri  = 20; // 0x14: OPLUS_USB_TYPEC_CC_ORIENTA
 constexpr uint32_t kUsbPropCidStatus   = 21; // 0x15: OPLUS_USB_CID_STATUS (0=unplugged, 1=plugged)
 constexpr uint32_t kUsbPropTypecMode   = 22; // 0x16: OPLUS_USB_TYPEC_MODE (SET: 0=DRP, 1=SNK; GET: 0=SNK/idle, 1=SRC)
 constexpr uint32_t kUsbPropOtgVbusEn   = 24; // 0x18: OPLUS_USB_OTG_VBUS_REGULATOR_ENABLE (PM8550B 5V OTG boost)
+constexpr uint32_t kUsbPropOtgCurrLimit = 64; // 0x40: oplus_chg_8350_set_otg_boost_curr_limit, oplus_chg_v2.ko 0x22cbec
+// oplus_mms_wired_probe (0x193d00) takes this value when the device tree has no oplus_spec,usbtemp_otg_cc_boot_current_limit, as here.
+constexpr uint32_t kOtgCurrLimit        = 1300000;
 constexpr uint32_t kTypecRoleDrp       = 0;
 constexpr uint32_t kTypecRoleSnk       = 1;
 constexpr uint32_t kBcNotifyInd        = 0x07;
@@ -110,6 +113,7 @@ struct Session {
     uint32_t cidNotifyCount;
     uint32_t otgRearmCount;
     uint32_t vbusBoostCmdCount;
+    int32_t otgLimitRc; // answer of the ADSP to the current limit, -1 before the first one
     uint32_t lastNotifyCode;
     uint64_t nextOtgRearm;
     uint64_t nextBoostRetry;
@@ -145,6 +149,7 @@ struct PowerTrace {
     uint32_t cidNotifyCount;
     uint32_t otgRearmCount;
     uint32_t vbusBoostCmdCount;
+    int32_t otgLimitRc;
     uint32_t lastNotifyCode;
     char ssrReason[128];
 };
@@ -175,6 +180,7 @@ volatile unsigned fastrpcActive;
 volatile unsigned audioActive;
 volatile int fastchgEnabled = 1;
 volatile int otgEnabled = 1;
+volatile int otgLimitEnabled = 1; // boot argument opd2404-otg-limit=0 leaves the limit of the ADSP
 unsigned started;
 int step;
 void phase(int value) { __atomic_store_n(&step, value, __ATOMIC_RELEASE); }
@@ -216,6 +222,15 @@ bool enqueueSetCmd(Session *s, uint32_t op, uint32_t id, uint32_t value) {
     s->cmdQueue[s->cmdTail] = {op, id, value};
     s->cmdTail = nextTail;
     return true;
+}
+
+// oplus_wired_otg_enable_handler_work (oplus_chg_v2.ko 0x197a20) sets the current limit of the 5 V output, then switches the output on.
+void setVbusBoost(Session *s, bool on) {
+    if (on && __atomic_load_n(&otgLimitEnabled, __ATOMIC_ACQUIRE) != 0)
+        enqueueSetCmd(s, kUsbSet, kUsbPropOtgCurrLimit, kOtgCurrLimit);
+    enqueueSetCmd(s, kUsbSet, kUsbPropOtgVbusEn, on ? 1u : 0u);
+    s->vbusBoostApplied = on ? 1 : 0;
+    ++s->vbusBoostCmdCount;
 }
 
 void evaluateFastCharge(Session *s, const PadBatteryReading &r) {
@@ -543,6 +558,7 @@ void state(void *ctx, QcomGlinkChannel *, int up) {
     s->otgRearmPending = false;
     s->otgApplied = -1;
     s->vbusBoostApplied = -1;
+    s->otgLimitRc = -1;
     s->otgOnline = 0;
     s->nextOtgRearm = 0;
     s->nextBoostRetry = 0;
@@ -610,9 +626,7 @@ void receive(void *ctx, QcomGlinkChannel *, const uint8_t *data, uint32_t bytes)
             ++s->otgNotifyCount;
             s->changed = true;
             if (__atomic_load_n(&otgEnabled, __ATOMIC_ACQUIRE) != 0 && s->vbusBoostApplied != 1) {
-                enqueueSetCmd(s, kUsbSet, kUsbPropOtgVbusEn, 1u);
-                s->vbusBoostApplied = 1;
-                ++s->vbusBoostCmdCount;
+                setVbusBoost(s, true);
             }
             if (qcom_dwc3_otg_hint) qcom_dwc3_otg_hint(1);
             return;
@@ -622,9 +636,7 @@ void receive(void *ctx, QcomGlinkChannel *, const uint8_t *data, uint32_t bytes)
             ++s->otgNotifyCount;
             s->changed = true;
             if (s->vbusBoostApplied != 0) {
-                enqueueSetCmd(s, kUsbSet, kUsbPropOtgVbusEn, 0u);
-                s->vbusBoostApplied = 0;
-                ++s->vbusBoostCmdCount;
+                setVbusBoost(s, false);
             }
             s->otgRearmPending = true;
             if (qcom_dwc3_otg_hint) qcom_dwc3_otg_hint(0);
@@ -649,6 +661,7 @@ void receive(void *ctx, QcomGlinkChannel *, const uint8_t *data, uint32_t bytes)
             memcpy(msg, data, sizeof(msg));
             if (msg[3] == s->activeCmd.id) {
                 s->chg.lastSetRc = static_cast<int32_t>(msg[5]);
+                if (s->activeCmd.id == kUsbPropOtgCurrLimit) s->otgLimitRc = s->chg.lastSetRc;
                 if (msg[5] == 0) ++s->chg.cmdOk;
                 else ++s->chg.cmdErr;
                 s->cmdWaiting = false;
@@ -658,6 +671,7 @@ void receive(void *ctx, QcomGlinkChannel *, const uint8_t *data, uint32_t bytes)
             uint32_t msg[4];
             memcpy(msg, data, sizeof(msg));
             s->chg.lastSetRc = static_cast<int32_t>(msg[3]);
+            if (s->activeCmd.id == kUsbPropOtgCurrLimit) s->otgLimitRc = s->chg.lastSetRc;
             if (msg[3] == 0) ++s->chg.cmdOk;
             else ++s->chg.cmdErr;
             s->cmdWaiting = false;
@@ -994,9 +1008,7 @@ int run(Session *s) {
                 if (!wantOtg) {
                     s->otgOnline = 0;
                     if (s->vbusBoostApplied != 0) {
-                        enqueueSetCmd(s, kUsbSet, kUsbPropOtgVbusEn, 0u);
-                        s->vbusBoostApplied = 0;
-                        ++s->vbusBoostCmdCount;
+                        setVbusBoost(s, false);
                     }
                     if (qcom_dwc3_otg_hint) qcom_dwc3_otg_hint(0);
                 }
@@ -1074,15 +1086,12 @@ int run(Session *s) {
                 const bool needBoost = wantOtg && !online && (s->otgOnline || ucsiSrc || (cid != 0 && tc != 0));
                 const int wantBoost = needBoost ? 1 : 0;
                 if (s->vbusBoostApplied != wantBoost) {
-                    enqueueSetCmd(s, kUsbSet, kUsbPropOtgVbusEn, static_cast<uint32_t>(wantBoost));
-                    s->vbusBoostApplied = wantBoost;
-                    ++s->vbusBoostCmdCount;
+                    setVbusBoost(s, wantBoost != 0);
                     clock_interval_to_deadline(3000, kMillisecondScale, &s->nextBoostRetry);
                     if (wantBoost) s->fastPollNeeded = true;
                 } else if (wantBoost == 1 && usbUv < 4000000 && now >= s->nextBoostRetry) {
                     // Retry once every 3s if PM8550B boost did not rise yet (e.g. raced with initial DRP attach).
-                    enqueueSetCmd(s, kUsbSet, kUsbPropOtgVbusEn, 1u);
-                    ++s->vbusBoostCmdCount;
+                    setVbusBoost(s, true);
                     clock_interval_to_deadline(3000, kMillisecondScale, &s->nextBoostRetry);
                 }
                 evaluateFastCharge(s, s->reading);
@@ -1106,6 +1115,7 @@ int run(Session *s) {
                 trace.cidNotifyCount = s->cidNotifyCount;
                 trace.otgRearmCount = s->otgRearmCount;
                 trace.vbusBoostCmdCount = s->vbusBoostCmdCount;
+                trace.otgLimitRc = s->otgLimitRc;
                 trace.lastNotifyCode = s->lastNotifyCode;
                 ++trace.cycles;
                 IOLockUnlock(traceLock);
@@ -1317,6 +1327,10 @@ extern "C" void opd2404_charger_start() {
     if (PE_parse_boot_argn("opd2404-fastchg", &fastchgArg, sizeof(fastchgArg))) {
         __atomic_store_n(&fastchgEnabled, fastchgArg != 0 ? 1 : 0, __ATOMIC_RELEASE);
     }
+    unsigned limitArg = 1;
+    if (PE_parse_boot_argn("opd2404-otg-limit", &limitArg, sizeof(limitArg))) {
+        __atomic_store_n(&otgLimitEnabled, limitArg != 0 ? 1 : 0, __ATOMIC_RELEASE);
+    }
     traceLock = IOLockAlloc();
     glinkLock = IOLockAlloc();
     if (!traceLock || !glinkLock) { phase(-11); return; }
@@ -1377,7 +1391,7 @@ extern "C" unsigned opd2404_pmic_report(char *out, size_t room) {
         "enabled=%d health=%d type=%d gauge=%d adapter=%d subtype=%d collapse=%d fv=%d published=%u "
         "fastchg=%u mode=%u hv=%u therm_susp=%u pd_mv=%u qc_mv=%u fv_set=%u tgt_icl=%u app_icl=%u "
         "tgt_fcc=%u app_fcc=%u ceil_icl=%u batt_cycles=%d cc_source=%s gauge_left=%d gauge_full=%d gauge_health=%d charger_cycle=%d cmd=%u/%u/%u/%u last=%x:%u=%u(rc=%d) "
-        "otg(en=%u,on=%u,boost=%u/%u,cid=%d,tc=%d,cc=%d,ntf=%u/%u,lastn=0x%x,rearm=%u)\n",
+        "otg(en=%u,on=%u,boost=%u/%u,limrc=%d,cid=%d,tc=%d,cc=%d,ntf=%u/%u,lastn=0x%x,rearm=%u)\n",
         stage, t.up, t.rx, t.tx, t.cycles, t.reading.valid, v[Online], v[Status], v[Capacity],
         v[Voltage], v[Current], v[Charge], v[Temperature], v[UsbVoltage], v[UsbVoltageMax],
         v[UsbCurrent], v[UsbLimit], v[UsbMax], v[ChargerEnabled], v[Health], v[ChargeType],
@@ -1387,7 +1401,7 @@ extern "C" unsigned opd2404_pmic_report(char *out, size_t room) {
         c.collapseCeilingUa, (t.reading.valid & (1u << CycleCount)) ? v[CycleCount] : -1,
         t.legacyCycles ? "fallback" : "oem", t.gauge.left, t.gauge.full, t.gauge.health, t.gauge.chargerCycle, c.cmdSent, c.cmdOk, c.cmdErr, c.cmdTimeout, c.lastSetOp, c.lastSetId,
         c.lastSetVal, c.lastSetRc,
-        t.otgEnabled, t.otgOnline, t.vbusBoostOn, t.vbusBoostCmdCount, v[CidStatus], v[TypecMode],
+        t.otgEnabled, t.otgOnline, t.vbusBoostOn, t.vbusBoostCmdCount, t.otgLimitRc, v[CidStatus], v[TypecMode],
         v[TypecCcOrientation], t.otgNotifyCount, t.cidNotifyCount, t.lastNotifyCode, t.otgRearmCount);
     if (n <= 0 || static_cast<size_t>(n) >= room) return 0;
     size_t used = static_cast<size_t>(n);

@@ -598,7 +598,7 @@ SYSCTL_PROC(_hw, OID_AUTO, opd2404_dp_ctrl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_L
 static int
 pad_charger_status SYSCTL_HANDLER_ARGS
 {
-    char text[1024];
+    char text[1536];
     if (!opd2404_pmic_report || !opd2404_pmic_report(text, sizeof(text))) {
         strlcpy(text, "pending\n", sizeof(text));
     }
