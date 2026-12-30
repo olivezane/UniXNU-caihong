@@ -25,6 +25,9 @@ if [ -f "$app/Contents/MacOS/Fastboot" ] && [ "$version" != "$(cat "$have" 2>/de
     fi
 fi
 
+# The on-screen keyboard came with two images of 2026-12-30 and could not type from there. It is in the owner's own folder now (scripts/install_touch_keyboard.sh).
+rm -rf "$root/Library/Input Methods/TouchKeyboard.app" "$root/private/var/db/org.unixnu.touchkeyboard-app"
+
 # The picture turns with the tablet, unless this file is there: sudo touch /private/var/db/org.unixnu.no-auto-rotate
 if [ ! -f "$root/private/var/db/org.unixnu.no-auto-rotate" ]; then
     sysctl -w hw.opd2404_rotate=1 >/dev/null 2>&1 && echo "the picture turns with the tablet"

@@ -31,5 +31,7 @@ rm -rf "$T/Applications/Fastboot.app"; run
 check "stays away when it was deleted" "" "$(ls "$T/Applications")"
 echo two > "$app/MacOS/Fastboot"; run; echo three > "$app/MacOS/Fastboot"; run
 check "a new version replaces the old one" "three Fastboot.app" "$(cat "$T/Applications/Fastboot.app/Contents/MacOS/Fastboot") $(ls "$T/Applications")"
+mkdir -p "$T/Library/Input Methods/TouchKeyboard.app" "$T/Library/Input Methods/Squirrel.app"; run
+check "removes the keyboard that could not type, and only that" "Squirrel.app" "$(ls "$T/Library/Input Methods")"
 [ ! -e "$T/failed" ] || exit 1
 echo "all right"
