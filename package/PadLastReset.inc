@@ -19,6 +19,20 @@ static uint32_t padPowerLogRead(volatile uint32_t *ch, unsigned reg, uint8_t &va
     return 0;
 }
 
+// The same with patience, only for threads that may sleep. In 3 of 12 starts the bus gave no good answer for a moment (2026-12-30), and one
+// failed read cost the whole log and Fastboot.app. The last bad status is kept for the text.
+static uint32_t padPowerLogBad;
+static uint32_t padPowerLogReadPatient(volatile uint32_t *ch, unsigned reg, uint8_t &value)
+{
+    uint32_t status = 0;
+    for (unsigned again = 0; again < 8; ++again) {
+        if (again) IOSleep(25);
+        if (!(status = padPowerLogRead(ch, reg, value))) return 0;
+        padPowerLogBad = status;
+    }
+    return status;
+}
+
 // 0 or the step that failed; "why" names every channel that was tried as block=APID/owner:status.
 static int padReadPowerLog(PadPowerLog &log, char *why, size_t cap)
 {
@@ -48,12 +62,12 @@ static int padReadPowerLog(PadPowerLog &log, char *why, size_t cap)
             if (used < cap) used += snprintf(why + used, cap - used, " %u=%u/%u:%x", block, i, owner, status);
         }
     if (!channel[0]) return 4;
-    if (padPowerLogRead(channel[0], kPadPowerLogCount, log.blocks) || padPowerLogRead(channel[0], kPadPowerLogEnd, log.end) ||
-        padPowerLogRead(channel[0], kPadPowerLogEndBlock, log.endBlock)) return 5;
+    if (padPowerLogReadPatient(channel[0], kPadPowerLogCount, log.blocks) || padPowerLogReadPatient(channel[0], kPadPowerLogEnd, log.end) ||
+        padPowerLogReadPatient(channel[0], kPadPowerLogEndBlock, log.endBlock)) return 5;
     if (!padPowerLogValid(log)) return 0;       // the text says what was read
     if (log.blocks && !channel[1]) return 6;
     for (unsigned i = 0; i < (log.blocks + 1u) * kPadPowerLogBytes; ++i)
-        if (padPowerLogRead(channel[i / kPadPowerLogBytes], kPadPowerLogFirst + i % kPadPowerLogBytes, log.ring[i])) return 7;
+        if (padPowerLogReadPatient(channel[i / kPadPowerLogBytes], kPadPowerLogFirst + i % kPadPowerLogBytes, log.ring[i])) return 7;
     return 0;
 }
 
@@ -64,11 +78,11 @@ static void padReadLastReset(void)
     static PadPowerLog log;
     char why[160] = "";
     if (const int step = padReadPowerLog(log, why, sizeof(why))) {
-        used += snprintf(text, sizeof(text), "power chip: no log, step %d,%s\n", step, why);
+        used += snprintf(text, sizeof(text), "power chip: no log, step %d, status %x,%s\n", step, padPowerLogBad, why);
     } else {
         padPowerLogText(log, 6, text, 1024);
         used = strnlen(text, sizeof(text));
-        used += snprintf(text + used, sizeof(text) - used, "channels%s\nlog %02x %02x %02x ", why, log.blocks, log.end, log.endBlock);
+        used += snprintf(text + used, sizeof(text) - used, "channels%s, last bad status %x\nlog %02x %02x %02x ", why, padPowerLogBad, log.blocks, log.end, log.endBlock);
         for (unsigned i = 0; padPowerLogValid(log) && i < (log.blocks + 1u) * kPadPowerLogBytes; ++i)
             used += snprintf(text + used, sizeof(text) - used, "%02x", log.ring[i]);
         used += snprintf(text + used, sizeof(text) - used, "\n");

@@ -87,6 +87,8 @@ def main():
           and adt_value((), "target-sub-type") == b"K114cAP\0"
           and adt_value((), "compatible").split(b"\0", 1)[0] == b"K114cAP",
           adt_value((), "model").rstrip(b"\0").decode())
+    check("display without a camera area", not any(adt_value(("product",), "artwork-device-subtype"))
+          and not any(adt_value(("product",), "partially-occluded-display")))
     check("Apple serial and MLB",
           adt_value((), "serial-number") == identity["serial"].encode() + b"\0"
           and adt_value((), "mlb-serial-number") == identity["mlb"].encode() + b"\0"

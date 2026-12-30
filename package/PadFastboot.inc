@@ -9,6 +9,7 @@ static constexpr uint64_t kPadFastbootSeconds = 600u;   // how long a wish for t
 
 static volatile uint32_t *padFastbootRead, *padFastbootWrite;
 static uint64_t padFastbootUntil;
+static uint32_t padFastbootBusy;
 static int padFastbootState = -1;                       // 1: ready, otherwise minus the step that failed
 
 static void padPrepareFastboot(void)
@@ -34,7 +35,7 @@ static void padPrepareFastboot(void)
     if (!readMap || !writeMap) return fail(5);
     auto *read = reinterpret_cast<volatile uint32_t *>(readMap->getVirtualAddress() + (observer & 0xfffULL));
     uint8_t value = 0;
-    if (padPowerLogRead(read, kPadFastbootReg, value)) return fail(6);
+    if (padPowerLogReadPatient(read, kPadFastbootReg, value)) return fail(6);
     padFastbootRead = read;
     padFastbootWrite = reinterpret_cast<volatile uint32_t *>(writeMap->getVirtualAddress());
     (void)readMap.detach();                             // kept until the restart
@@ -43,10 +44,20 @@ static void padPrepareFastboot(void)
     IOLog("OPD2404 fastboot: ready, channel %u, mark %02x\n", apid, value);
 }
 
-extern "C" int opd2404_fastboot_get(void)
+static int padFastbootWanted(void)
 {
     const int state = __atomic_load_n(&padFastbootState, __ATOMIC_ACQUIRE);
     return state != 1 ? state : mach_absolute_time() < __atomic_load_n(&padFastbootUntil, __ATOMIC_ACQUIRE);
+}
+
+// For the sysctl, which may sleep: a preparation that failed during the start is tried again each time somebody asks.
+extern "C" int opd2404_fastboot_get(void)
+{
+    if (__atomic_load_n(&padFastbootState, __ATOMIC_ACQUIRE) < -1 && !__atomic_exchange_n(&padFastbootBusy, 1u, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&padFastbootState, __ATOMIC_ACQUIRE) != 1) padPrepareFastboot();
+        __atomic_store_n(&padFastbootBusy, 0u, __ATOMIC_RELEASE);
+    }
+    return padFastbootWanted();
 }
 
 extern "C" int opd2404_fastboot_set(int on)
@@ -61,7 +72,7 @@ extern "C" int opd2404_fastboot_set(int on)
 // The last step of a restart, after the file systems are closed. A refused write only means that the tablet restarts as it always did.
 extern "C" void opd2404_fastboot_mark(void)
 {
-    if (opd2404_fastboot_get() != 1) return;
+    if (padFastbootWanted() != 1) return;
     for (unsigned again = 0; again < 3; ++again) {
         uint8_t value = 0;
         if (padPowerLogRead(padFastbootRead, kPadFastbootReg, value)) continue;

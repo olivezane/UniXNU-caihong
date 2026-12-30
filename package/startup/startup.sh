@@ -25,8 +25,8 @@ if [ -f "$app/Contents/MacOS/Fastboot" ] && [ "$version" != "$(cat "$have" 2>/de
     fi
 fi
 
-# The picture turns with the tablet when this file is there: sudo touch /private/var/db/org.unixnu.auto-rotate
-if [ -f "$root/private/var/db/org.unixnu.auto-rotate" ]; then
+# The picture turns with the tablet, unless this file is there: sudo touch /private/var/db/org.unixnu.no-auto-rotate
+if [ ! -f "$root/private/var/db/org.unixnu.no-auto-rotate" ]; then
     sysctl -w hw.opd2404_rotate=1 >/dev/null 2>&1 && echo "the picture turns with the tablet"
 fi
 

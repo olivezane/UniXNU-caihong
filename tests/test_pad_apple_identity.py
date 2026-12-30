@@ -77,6 +77,25 @@ class AppleIdentity(unittest.TestCase):
         self.assertEqual(variables[(adt_identity.NVRAM_APPLE_GUID, "MLB")], identity["mlb"].encode())
         self.assertEqual(variables[(adt_identity.NVRAM_APPLE_GUID, "ROM")], rom)
 
+    def test_display_without_camera_area(self):
+        tree = bytearray(node("device-tree", [("model", b"Mac17,11\0")], [node("chosen", []), node("product", [
+            ("artwork-device-subtype", struct.pack("<I", 1986)), ("partially-occluded-display", struct.pack("<I", 1)),
+            ("oled-display", struct.pack("<I", 1))])]))
+        before = bytes(tree)
+        adt_identity.drop_board_camera_cutout(tree)
+        nodes = {}
+        adt_identity._walk_adt(tree, 0, (), nodes)
+        value = {key: struct.unpack_from("<I", tree, at)[0] for key, (at, size) in nodes[("product",)][3].items() if size == 4}
+        self.assertEqual(value, {"artwork-device-subtype": 0, "partially-occluded-display": 0, "oled-display": 1})
+        self.assertEqual(len(tree), len(before))
+        once = bytes(tree)
+        adt_identity.drop_board_camera_cutout(tree)
+        self.assertEqual(bytes(tree), once)
+
+    def test_every_device_tree_loses_the_camera_area(self):
+        for name in ("build_pad_storage_payload.py", "stage_pad_charger.py", "stage_pad_dualmode.py"):
+            self.assertRegex((ROOT / "scripts" / name).read_text(), r"\n +drop_board_camera_cutout\(")
+
     def test_v3_parser_checks_crc_and_tail(self):
         bank = adt_identity.v3_nvram_bank("0123456789ABCDEFG", bytes(6))
         variables = adt_identity.v3_nvram_variables(bank)

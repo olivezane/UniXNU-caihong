@@ -255,3 +255,25 @@ def add_board_soc_name(data, *, soc_name="Qualcomm Snapdragon 8 Gen 3"):
         return soc_name
     set_adt_property(data, ("product",), "product-soc-name", blob)
     return soc_name
+
+
+def drop_board_camera_cutout(data):
+    """Tell macOS that this display is a plain rectangle.
+
+    The profile's /product describes the MacBook Pro display of Mac17,11, with a camera area in the middle of the top
+    edge.  CoreUI (CUICreateDisplayShapeAndComputeCornerRadius) looks its shape up as "Eraserhead_<artwork-device-subtype>",
+    and WindowServer keeps 85 pixels at the top free for it: a high menu bar, and a smaller picture with black borders in
+    every turned position.  Without a subtype there is no shape.
+    """
+    if not isinstance(data, bytearray):
+        raise TypeError("Expected mutable bytearray ADT")
+    nodes = {}
+    if _walk_adt(data, 0, (), nodes)[0] != len(data):
+        raise ValueError("Unexpected ADT length before display shape update")
+    if ("product",) not in nodes:
+        raise ValueError("Missing /product node in board ADT")
+    properties = nodes[("product",)][3]
+    for key in ("artwork-device-subtype", "partially-occluded-display"):
+        if key in properties:
+            offset, length = properties[key]
+            data[offset:offset + length] = bytes(length)

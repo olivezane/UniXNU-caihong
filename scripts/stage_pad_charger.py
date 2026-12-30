@@ -171,10 +171,11 @@ def stage(parent, output, kernel_path, seconds, resident=False, wake_after=None,
             raise ValueError("Missing boot entropy property")
         pos = data.index(tag) + len(tag)
         data[pos:pos + 256] = secrets.token_bytes(256)
-        from pad_adt_identity import add_board_soc_name, add_board_syscfg_v2, apply_board_identity
+        from pad_adt_identity import add_board_soc_name, add_board_syscfg_v2, apply_board_identity, drop_board_camera_cutout
         apply_board_identity(data)
         add_board_syscfg_v2(data)
         add_board_soc_name(data)
+        drop_board_camera_cutout(data)
         if build.get("bluetooth_linked"):
             from build_pad_bluetooth import add_bluetooth_properties
             # Production uses the qualified setting. Native UART is opt-in

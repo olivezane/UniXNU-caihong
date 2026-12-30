@@ -18,7 +18,7 @@ from stage_pad_scoped_gpu import (
     ADDON, CORE_SCRIPTS, PAYLOAD, ROOT,
     entries, inventory, read, sha, trust_modules, write_json, write_ufs_fat,
 )
-from pad_adt_identity import add_board_soc_name, add_board_syscfg_v2, apply_board_identity
+from pad_adt_identity import add_board_soc_name, add_board_syscfg_v2, apply_board_identity, drop_board_camera_cutout
 from pad_adt_identity import _walk_adt
 from build_pad_bluetooth import add_bluetooth_properties
 from prepare_pad_touch_inputs import probe_firmware
@@ -345,6 +345,7 @@ def main() -> None:
         apply_board_identity(adt_data)
         add_board_syscfg_v2(adt_data)
         add_board_soc_name(adt_data)
+        drop_board_camera_cutout(adt_data)
         add_touch_probe_firmware(adt_data)
         if build.get("bluetooth_linked"):
             add_bluetooth_properties(

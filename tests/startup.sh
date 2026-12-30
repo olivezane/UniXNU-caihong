@@ -14,12 +14,12 @@ check "enables what the test images disabled" "3" "$(grep -c '^enable system/com
 check "waits for the kernel" "4" "$(cat "$T/n")"
 check "notes the reason" "start -0: off=x panic: none" "$(grep -v '^==' "$record" | paste -sd' ')"
 LATE=0; run
-check "only once" "" "$(cat "$T/did")"
+check "only once, but the picture turns at every start" "-w hw.opd2404_rotate=1" "$(cat "$T/did")"
 check "one entry for each start" "2" "$(grep -c '^== started' "$record")"
-touch "$T/private/var/db/org.unixnu.auto-rotate"; run
-check "turns the picture only when asked to" "-w hw.opd2404_rotate=1" "$(cat "$T/did")"
-rm "$T/private/var/db/org.unixnu.auto-rotate"; run
-check "and not any more" "" "$(cat "$T/did")"
+touch "$T/private/var/db/org.unixnu.no-auto-rotate"; run
+check "does not turn the picture when told so" "" "$(cat "$T/did")"
+rm "$T/private/var/db/org.unixnu.no-auto-rotate"; run
+check "and turns it again" "-w hw.opd2404_rotate=1" "$(cat "$T/did")"
 LATE=1000; run
 check "goes on without an answer" "the kernel does not say" "$(tail -1 "$record")"
 LATE=0; yes line | head -2000 > "$record"; run
