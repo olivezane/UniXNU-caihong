@@ -17,6 +17,8 @@ typedef struct {
     int battery_percent; // -1 if unknown
     uint32_t rx_packets;
     uint32_t connect_count;
+    uint32_t light_writes;
+    bool light_on;       // last value written
     char state[48];
 } CoverNativeBtStatus;
 

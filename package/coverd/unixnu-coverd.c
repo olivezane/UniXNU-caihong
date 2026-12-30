@@ -461,6 +461,8 @@ typedef struct {
     int iops_rc;
     uint32_t ble_rx_pkts;
     uint32_t ble_connects;
+    uint32_t light_writes;
+    bool light_on;
     bool bonded;
     const char *dock_pairing;
     const char *association_stage;
@@ -470,7 +472,7 @@ typedef struct {
 static void write_status(const DaemonStatus *s) {
     // The wired MCU can keep the same state for hours. Publish transitions
     // atomically without rewriting the Data volume on every heartbeat.
-    static char previous[384];
+    static char previous[512];
     char contents[sizeof(previous)];
     int length = snprintf(contents, sizeof(contents),
             "mode=%s\n"
@@ -485,13 +487,15 @@ static void write_status(const DaemonStatus *s) {
             "ble_connects=%u\n"
             "dock_pairing=%s\n"
             "association=%s status=%d io=%d auth=%d oob=%d key_size=%d\n"
-            "ble_rx_pkts=%u\n",
+            "ble_rx_pkts=%u\n"
+            "caps_light=%d writes=%u\n",
             s->mode, s->ble_state, s->serial[0] ? s->serial : "unknown",
             s->battery_level, s->charging ? 1 : 0, s->charge_ma,
             s->iops_active ? 1 : 0, s->iops_rc, s->bonded ? 1 : 0,
             s->ble_connects, s->dock_pairing ? s->dock_pairing : "pending",
             s->association_stage ? s->association_stage : "idle", s->association_code,
-            s->peer_io, s->peer_auth, s->peer_oob, s->peer_key_size, s->ble_rx_pkts);
+            s->peer_io, s->peer_auth, s->peer_oob, s->peer_key_size, s->ble_rx_pkts,
+            s->light_on ? 1 : 0, s->light_writes);
     if (length <= 0 || (size_t)length >= sizeof(contents) || strcmp(contents, previous) == 0)
         return;
     FILE *f = fopen(STATUS_TMP, "w");
@@ -1800,6 +1804,8 @@ int main(int argc, char **argv) {
                 st.iops_rc = (int)nat.last_rc;
                 st.bonded = nst.paired;
                 st.ble_connects = nst.connect_count;
+                st.light_writes = nst.light_writes;
+                st.light_on = nst.light_on;
                 st.ble_rx_pkts = nst.rx_packets;
             } else {
                 if (__atomic_load_n(&g_native_kernel_attached, __ATOMIC_ACQUIRE)) {
@@ -1815,6 +1821,8 @@ int main(int argc, char **argv) {
                 st.iops_active = false;
                 st.bonded = nst.paired;
                 st.ble_connects = nst.connect_count;
+                st.light_writes = nst.light_writes;
+                st.light_on = nst.light_on;
                 st.ble_rx_pkts = nst.rx_packets;
             }
             write_status(&st);

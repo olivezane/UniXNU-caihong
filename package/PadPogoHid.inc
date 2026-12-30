@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "PadCoverAddress.h"
 #include <IOKit/IOLocks.h>
+#include <IOKit/IOMessage.h>
 #include <sys/errno.h>
 #include "PadCoverProtocol.h"
 #include "PadPogoLight.h"
@@ -324,9 +325,10 @@ public:
             setProperty("CaihongTouchpadDisabled", touchpadDisabled != 0);
         }
     }
-    void setWirelessNative() { wirelessMode = true; }
+    void setWirelessNative() { wirelessMode = true; setProperty(kPadCoverLightKey, false); }
     bool setWirelessMap(const uint8_t *data, size_t size) {
         wirelessMode = true;
+        setProperty(kPadCoverLightKey, false);
         wirelessMap = IOBufferMemoryDescriptor::withBytes(data, size, kIODirectionNone);
         return wirelessMap != nullptr;
     }
@@ -381,12 +383,17 @@ public:
         return kIOReturnUnsupported;
     }
     IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override {
-        if (!serialLock || type != kIOHIDReportTypeOutput || (options & 0xff) != 1)
+        if ((!serialLock && !isWireless()) || type != kIOHIDReportTypeOutput || (options & 0xff) != 1)
             return kIOReturnUnsupported;
         uint8_t output[2];
         if (!report || report->getLength() != sizeof(output) ||
             report->readBytes(0, output, sizeof(output)) != sizeof(output) || output[0] != 1)
             return kIOReturnBadArgument;
+        if (!serialLock) { // over Bluetooth coverd writes it to the keyboard
+            setProperty(kPadCoverLightKey, ((output[1] >> 1) & 1) != 0);
+            messageClients(kIOMessageServicePropertyChange);
+            return kIOReturnSuccess;
+        }
         IOLockLock(serialLock);
         const bool connected = engine != nullptr;
         if (connected) light.want(((output[1] >> 1) & 1) != 0);

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 
+// Set on the Bluetooth keyboard, with kIOMessageServicePropertyChange at every change: the light macOS wants.
+#define kPadCoverLightKey "CaihongCapsLockLight"
+
 // Board transport between the WCN7850 HOGP client and its IOHIDDevice.
 enum {
     kPadCoverDetach = 2, kPadCoverBattery = 6, kPadCoverAttachMap = 7, kPadCoverInput = 8,

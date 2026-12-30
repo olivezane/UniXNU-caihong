@@ -5,7 +5,7 @@
 
 ## 现在装的
 
-`out/known-good/20261230-1106-fastboot-retry/`，macOS 27.3.1（26C91），2026-12-30 11:06 刷入启动区（`aca9a4b3…`，`437d3ff` 的下一个提交），系统和数据没动。比上一版（`20261230-1040-usb-stock`，`437d3ff`）多：转动画面没有黑边、旋转默认打开、读电源芯片失败时重试。`fastboot reboot` 后从内部存储进了 macOS，没有 panic（`out/logs/20261230-rotate/installed-retry.txt`）；刷入后 U 盘正常（机主说）。
+`out/known-good/20261230-1158-bt-light/`，macOS 27.3.1（26C91），2026-12-30 11:57 刷入启动区（`bd10cb95…`，`27e624b` 的下一个提交），系统和数据没动。比上一版（`20261230-1142-heat-light`，`27e624b`，`8ad41112…`）多：键盘走蓝牙时也送大小写灯。上一版比再上一版（`20261230-1106-fastboot-retry`）多电池过热关机和触点上的大小写灯。`fastboot reboot` 后从内部存储进了 macOS，没有 panic。走蓝牙时机主看到大小写灯亮了；触点上的灯还没有试，过热关机没法上机试。
 
 上一版 `out/known-good/20261229-1907-cpu-load/`，2026-12-29 19:06 刷入（`156dc9fb…`，可直接刷回）。内容是再上一版 `20261229-1802-stock-heat-2`（`18194ea0…`，可直接刷回）加照原厂折算负载的调频（见“待机和功耗”）。刷写前从内存启动一次：进了桌面，开机后 165 秒的记录里没有 panic（`out/logs/20261229-cpu-load/ram-start/`）。刷写后从内部存储启动一次，机主确认进了桌面；当时不在一个局域网，没有读状态。上一版从内部存储启动一次：22 秒后能连上，`hw.opd2404_shell_status` 为 `error=0`、`owner=0`，存储 `errs=0`，数据卷正常。上一版的内容是 `20261227-1428-video-close` 加两处视频修复：FFmpeg 类播放器（PiliPlus）不再丢画面、解码服务不再崩溃；部分尺寸的画面缓冲区够大了。刷写后从内部存储启动一次：每帧都等的 60 帧全出，十段影片的校验值和以前一样，`err=0`、`sys_err=0`，数据卷正常，Wi-Fi 已连上。上一版量过：蓝牙键盘开机时睡着了，自己不会连上：服务程序一直在找，机主按键后 14:40:45 一次连上，用的是保存的密钥（`isPairing=0`），0.9 秒内按键通知全部接上，到 14:41:04 没有断开；不用忘记设备。所以开机后键盘没连上时，先按一下键。刷写后的第一次 `fastboot boot` 要等 24 到 33 秒才有回应（多半在等写入落盘），时限给 90 秒；有一次 30 秒就被终止了。
 
@@ -479,9 +479,11 @@ USB 供电和主机启动，和原厂逐项对照的结果（2026-12-30；原厂
   - 12-29 又看了一遍 `e8192188` 的内核补丁和驱动。照做的见 [CHANGES.md](CHANGES.md)：`FD_CLOFORK`、按令牌查身份、联合挂载、外接显示器只报 sRGB、卡屏看门狗的时钟、显卡失败时不标记可用、电池传感器不编数字。
     - 对照 26C91 的内核后确认不用补：系统调用表（只差 NFS 服务端和 519 号）、Mach 陷阱（只差 108 号，只对带特殊标志的程序有用）、`csops`、`proc_info`。苹果多出 339 个 `sysctl`，本机日志里没有程序因为缺它们报错。它的四处内核改动也不需要：动态 vnode、根目录引用计数、随机对齐、预链接 corecrypto。
     - 它把亮度滑块到 0 时的背光留在 2 级，机主决定照做。没有照搬它的写法：它会把 2 级记成亮屏时要恢复的亮度，而 macOS 关屏前会先发 0，醒来可能很暗（读代码得到）。
-    - 12-30 看完了剩下四处，并逐一对照原厂固件（反汇编在 `out/logs/20261230-borrow/`）。前两处照原厂补了，在镜像 `out/candidates/20261230-heat-light/` 里，**没有上机**：
+    - 12-30 看完了剩下四处，并逐一对照原厂固件（反汇编在 `out/logs/20261230-borrow/`）。前两处照原厂补了，已随 `20261230-1142-heat-light` 刷入，**效果都还没有看到**：
       - **大小写灯（已补，`PadPogoLight.h`）。** 原厂 `oplus_bsp_pogo_keyboard.ko`：`pogo_keyboard_led_process`（0x3064）记下灯的状态再排队；`pogo_keyboard_event_handler`（0x4320）等 15 毫秒后发，接上键盘时也发一次（事件 1）；键盘每次报来的状态和记下的不同就再排一次（`pogo_keyboard_recv` 0x1aa4、0x1d48，“sync capslock”）。以前我们只直接发一次，还不知道键盘状态时就丢掉。**看错过一次：** 隔 50 毫秒发三次的 `pogo_keyboard_write_and_read` 不用在灯上；灯用的 `pogo_keyboard_write` 只在串口写不出去时试三次，它等的那一帧要和发出去的命令字相同、校验的低字节也相同，对不上只记日志，所以这一步没有照搬。
         上机看：`sysctl hw.opd2404_input_status` 里的 `light=发出/因状态不符再发`。按一次大小写键，前一个数加 1，后一个数偶尔加 1 正常；一直往上涨就是键盘不听命令。
+        **12-30 上机：灯不亮，两个原因。** 一，机主是用蓝牙连的键盘（`attach=0`、`mode=wireless`），上面补的只管触点。蓝牙时 `PadPogoKeyboard::setReport` 直接返回不支持，`coverd` 也从不写灯；而键盘固件 KA026_A_1.5.7 的报告描述里报告 1 有 5 个灯（大小写是第 1 位），`bluetoothd` 的记录里 0x2E 这个 `2A4D` 特征可写。二，macOS 开着“用大写锁定键切换 ABC 输入法”：日志里每次按下，`com.apple.hiservices-xpcservice` 在 16–33 毫秒后把大小写状态改回 0，并把灯设为 `Off`。所以短按只切换输入法，键位没有错。
+        **蓝牙的灯已补（`package/coverd/cover_light.h`）：** 内核把 macOS 要的状态放在键盘的 `CaihongCapsLockLight` 属性里并发通知，`coverd` 收到后写给键盘。照原厂 `libbluetooth_jni.so` 的 `bta_hh_le_write_rpt`（0x62fce8）：去掉报告号只写 1 个字节，特征允许时不要应答。每次连上先送一次。看 `/private/var/run/unixnu-coverd.status` 的 `caps_light=上次送的 writes=次数`。12-30 上机：机主长按大写锁定键，灯亮了；`writes` 从 1 到 13，最后 macOS 要的和送出的都是灭。
       - **电池过热关机（已补，`PadBatteryHeat.h`）。** 找 `powerd` 的对应时发现，xin1104 也没有。`oplus_chg_v2.ko` 的 `oplus_comm_tbatt_power_off_kthread`（0x23cbc）每 5 秒看一次：高于 77.0 °C 连续 6 次，或高于 72.0 °C 连续 18 次，就调用 `kernel_power_off`；有一次不高于就重新数（`live.dts` 的 `oplus_spec,poweroff_emergency_batt_temp` = 0x302，`poweroff_high_batt_temp` = 0x2d0，`tbatt_power_off_cali_temp` = 0）。没法在平板上试，不要为它去加热电池。待机时不看，原厂的线程那时也停着。
       - `powerd` 的其余部分：低电量它在 3% 时睡眠，我们的 `power-guard` 是关机，3300 mV 和原厂 `oplus_spec,vbat_uv_thr_mv`（0xce4）相同，不用换。低电量模式的 1800 MHz 和 GPU 3 级是它自己定的；原厂只找到温控配置里的 `powersave_mode_item` = 1（看名字是把温控等级提高一级，没有核对代码），没有找到单独的频率上限（查了 `vendor/etc/perf`、`powerhint.xml`、`odm/etc`、`my_product/etc`、`product/etc`、`system_ext/etc`），所以先不做。
       - Wi-Fi 服务：它在开机时重启 `airportd`，等它接上驱动。我们已用苹果自己的事件 55 解决，不用做。原厂没有对应的东西。

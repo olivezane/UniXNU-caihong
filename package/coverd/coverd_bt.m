@@ -11,6 +11,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/IOMessage.h>
+#include "../PadCoverProtocol.h"
+#include "cover_light.h"
 #include "coverd_bt.h"
 
 static void normalize_mac(const char *in, char out[18]) {
@@ -176,6 +180,7 @@ void coverd_bt_set_hid_callback(coverd_bt_hid_cb cb) {
 @property (nonatomic, strong) CBPeripheral *activePeripheral;
 @property (nonatomic, strong) NSMutableDictionary<NSUUID *, CBPeripheral *> *found;
 @property (nonatomic, strong) NSMutableDictionary<NSValue *, NSNumber *> *reportIds;
+@property (nonatomic, strong) CBCharacteristic *lightReport; // output report 1
 @property (nonatomic, assign) CBManagerState state;
 @property (nonatomic, assign) BOOL verbose;
 @property (nonatomic, assign) BOOL connectToCover;
@@ -194,7 +199,34 @@ void coverd_bt_set_hid_callback(coverd_bt_hid_cb cb) {
 @property (nonatomic, copy) NSString *lastEvent;
 @end
 
-@implementation CoverBtCentral
+@implementation CoverBtCentral {
+    struct cover_light _light;
+}
+
+// All of these run on the queue of the central manager.
+- (void)sendLight {
+    uint8_t report;
+    CBPeripheral *p = self.activePeripheral;
+    CBCharacteristic *ch = self.lightReport;
+    if (!self.connected || !p || !ch) return;
+    const BOOL plain = (ch.properties & CBCharacteristicPropertyWriteWithoutResponse) != 0;
+    if (!cover_light_next(&_light, !plain || p.canSendWriteWithoutResponse, &report)) return;
+    [p writeValue:[NSData dataWithBytes:&report length:1] forCharacteristic:ch
+             type:plain ? CBCharacteristicWriteWithoutResponse : CBCharacteristicWriteWithResponse];
+}
+
+- (void)wantLight:(BOOL)on {
+    _light.wanted = on;
+    [self sendLight];
+}
+
+- (void)peripheralIsReadyToSendWriteWithoutResponse:(CBPeripheral *)peripheral {
+    (void)peripheral;
+    [self sendLight];
+}
+
+- (uint32_t)lightWrites { return _light.writes; }
+- (BOOL)lightOn { return _light.known && _light.sent; }
 
 - (instancetype)initWithVerbose:(BOOL)verbose queue:(dispatch_queue_t)queue {
     self = [super init];
@@ -398,6 +430,8 @@ peerDidRequestPairing:(CBPeer *)peer
     self.pairRequested = NO;
     self.hidSubscribedCount = 0;
     [self.reportIds removeAllObjects];
+    self.lightReport = nil;
+    cover_light_connected(&_light);
     self.paired = cb_agent_is_paired(self.pairingAgent, peripheral);
     self.lastEvent = @"connected";
     if (self.paired) save_cover_uuid(peripheral.identifier);
@@ -597,6 +631,11 @@ didUpdateValueForDescriptor:(CBDescriptor *)descriptor
                     fflush(stderr);
                     [peripheral setNotifyValue:YES forCharacteristic:ch];
                 }
+            } else if (repType == 2 && repId == 1 && !self.inspectGatt &&
+                       (ch.properties & (CBCharacteristicPropertyWriteWithoutResponse | CBCharacteristicPropertyWrite))) {
+                self.lightReport = ch;
+                cover_light_ready(&_light);
+                [self sendLight];
             }
         }
     }
@@ -993,6 +1032,50 @@ int coverd_bt_cli_disconnect(const char *mac_str) {
 static CoverBtCentral *g_daemon_cb;
 static dispatch_queue_t g_daemon_queue;
 
+// The kernel tells which light macOS wants: a property of the Bluetooth keyboard (PadPogoHid.inc). The keyboard on the contacts does not
+// have it, its driver sends the light itself.
+static IONotificationPortRef g_light_port;
+static io_object_t g_light_interest;
+
+static void light_read(io_service_t keyboard) {
+    CFTypeRef v = IORegistryEntryCreateCFProperty(keyboard, CFSTR(kPadCoverLightKey), kCFAllocatorDefault, 0);
+    if (!v) return;
+    if (CFGetTypeID(v) == CFBooleanGetTypeID()) [g_daemon_cb wantLight:CFBooleanGetValue((CFBooleanRef)v) ? YES : NO];
+    CFRelease(v);
+}
+
+static void light_changed(void *context, io_service_t keyboard, natural_t type, void *argument) {
+    (void)context; (void)argument;
+    @autoreleasepool { if (type == kIOMessageServicePropertyChange) light_read(keyboard); }
+}
+
+static void light_keyboards(void *context, io_iterator_t found) {
+    (void)context;
+    @autoreleasepool {
+        for (io_service_t keyboard; (keyboard = IOIteratorNext(found)); IOObjectRelease(keyboard)) {
+            CFTypeRef v = IORegistryEntryCreateCFProperty(keyboard, CFSTR(kPadCoverLightKey), kCFAllocatorDefault, 0);
+            if (!v) continue;
+            CFRelease(v);
+            if (g_light_interest) { IOObjectRelease(g_light_interest); g_light_interest = 0; }
+            const kern_return_t rc = IOServiceAddInterestNotification(g_light_port, keyboard, kIOGeneralInterest, light_changed, NULL,
+                                                                      &g_light_interest);
+            if (rc) fprintf(stderr, "coverd_bt: no notice of the Caps Lock light: 0x%x\n", rc);
+            light_read(keyboard);   // after the notice is set, so that no change is missed
+        }
+    }
+}
+
+static void light_start(void) {
+    static io_iterator_t found;
+    g_light_port = IONotificationPortCreate(kIOMainPortDefault);
+    if (!g_light_port) return;
+    IONotificationPortSetDispatchQueue(g_light_port, g_daemon_queue);
+    const kern_return_t rc = IOServiceAddMatchingNotification(g_light_port, kIOFirstMatchNotification, IOServiceMatching("PadPogoKeyboard"),
+                                                              light_keyboards, NULL, &found);
+    if (rc) fprintf(stderr, "coverd_bt: no notice of keyboards: 0x%x\n", rc);
+    else light_keyboards(NULL, found);
+}
+
 void coverd_bt_init(void) {
     @autoreleasepool {
         if (!g_daemon_cb) {
@@ -1000,6 +1083,7 @@ void coverd_bt_init(void) {
                 DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
             g_daemon_queue = dispatch_queue_create("org.unixnu.coverd.ble", attr);
             g_daemon_cb = [[CoverBtCentral alloc] initWithVerbose:NO queue:g_daemon_queue];
+            dispatch_sync(g_daemon_queue, ^{ light_start(); });
             NSDate *until = [NSDate dateWithTimeIntervalSinceNow:1.0];
             while (g_daemon_cb.state == CBManagerStateUnknown && [until timeIntervalSinceNow] > 0) {
                 usleep(20000);
@@ -1084,6 +1168,8 @@ void coverd_bt_query(const char *cover_mac, CoverNativeBtStatus *out) {
             }
             out->rx_packets = g_daemon_cb.rxPackets;
             out->connect_count = g_daemon_cb.connectCount;
+            out->light_writes = [g_daemon_cb lightWrites];
+            out->light_on = [g_daemon_cb lightOn];
             if (out->bt_powered_on) {
                 for (CBPeer *peer in cb_agent_paired_peers(g_daemon_cb.pairingAgent)) {
                     NSString *nm = [peer respondsToSelector:@selector(name)] ? [(id)peer name] : nil;
